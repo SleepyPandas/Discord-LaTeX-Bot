@@ -745,6 +745,61 @@ class LatexModuleTestCase(unittest.TestCase):
 
         self.assertEqual(result, r"$\displaystyle latex \alpha + \beta$")
 
+    def test_is_text_with_inline_math_rejects_pure_math(self):
+        cases = (
+            r"\frac{1}{2}",
+            r"$x^2$",
+            r"\(x^2\)",
+            r"$$\frac{1}{2}$$",
+            r"\[\frac{1}{2}\]",
+            r"$a$ $b$",
+            "",
+        )
+
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertFalse(latex_module._is_text_with_inline_math(expr))
+
+    def test_is_text_with_inline_math_detects_mixed_text(self):
+        cases = (
+            r"Firma $\text{F}$ zatrudnia $160$ osób.",
+            r"$A_{\text{x}}$ = $250 \text{ J}$",
+            r"The area is \(\pi r^2\) square units.",
+            r"Let $x = 1$." "\n\n" r"Then $x^2 = 1$.",
+            r"Price \$5 and $x$ apples",
+            r"Solve $x$ and then \[x^2 = 4\]",
+        )
+
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertTrue(latex_module._is_text_with_inline_math(expr))
+
+    def test_is_text_with_inline_math_ignores_escaped_dollars(self):
+        self.assertFalse(latex_module._is_text_with_inline_math(r"It costs \$5 and \$10"))
+        self.assertTrue(latex_module._is_text_with_inline_math(r"a\\ $x$ b"))
+
+    def test_is_text_with_inline_math_requires_inline_math_segment(self):
+        self.assertFalse(latex_module._is_text_with_inline_math(r"Text before \[x\] and after"))
+        self.assertFalse(latex_module._is_text_with_inline_math(r"Text before $$x$$ and after"))
+
+    def test_is_text_with_inline_math_rejects_unbalanced_dollars(self):
+        self.assertFalse(latex_module._is_text_with_inline_math(r"Firma $\text{F} zatrudnia"))
+
+    def test_is_text_with_inline_math_ignores_math_nested_in_braces(self):
+        self.assertFalse(
+            latex_module._is_text_with_inline_math(r"\frac{a}{b} \text{ where $b \neq 0$}")
+        )
+        self.assertFalse(
+            latex_module._is_text_with_inline_math(
+                r"\begin{aligned} a &= b \text{ if $c$} \end{aligned}"
+            )
+        )
+
+    def test_is_text_with_inline_math_treats_scripts_outside_math_as_formula(self):
+        self.assertFalse(latex_module._is_text_with_inline_math(r"x^2 + $y$"))
+        self.assertFalse(latex_module._is_text_with_inline_math(r"a_1 = $\text{m}$"))
+        self.assertTrue(latex_module._is_text_with_inline_math(r"file\_name has $n$ rows"))
+
     def test_normalize_full_document_adds_standalone_class_when_missing(self):
         result = latex_module._normalize_full_document(r"\begin{document}x\end{document}")
 

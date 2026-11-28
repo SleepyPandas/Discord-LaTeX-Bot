@@ -1620,6 +1620,56 @@ def _has_explicit_math_delimiters(expr: str) -> bool:
     return False
 
 
+_MATH_SEGMENT_DELIMITERS = (("$$", "$$"), (r"\(", r"\)"), (r"\[", r"\]"), ("$", "$"))
+_INLINE_MATH_OPENERS = ("$", r"\(")
+_MATH_ONLY_CHARS = "^_"
+
+
+def _math_segment_delimiters_at(expr: str, index: int) -> tuple[str, str] | None:
+    for opener, closer in _MATH_SEGMENT_DELIMITERS:
+        if expr.startswith(opener, index):
+            return opener, closer
+    return None
+
+
+def _is_text_with_inline_math(expr: str) -> bool:
+    """
+    True when expr is prose with inline `$...$` or `\\(...\\)` math, so it should
+    render in text mode instead of being wrapped in math mode.
+
+    Math delimiters nested inside braces (e.g. `\\text{if $x$}` in a formula) are
+    ignored, and `^` or `_` outside math means the input is really a formula.
+    """
+    has_inline_math = False
+    has_outside_text = False
+    closer: str | None = None
+    brace_depth = 0
+    i = 0
+    while i < len(expr):
+        if closer is None:
+            delimiters = _math_segment_delimiters_at(expr, i) if brace_depth == 0 else None
+            if delimiters:
+                opener, closer = delimiters
+                has_inline_math = has_inline_math or opener in _INLINE_MATH_OPENERS
+                i += len(opener)
+                continue
+            char = expr[i]
+            if char in _MATH_ONLY_CHARS:
+                return False
+            if char == "{":
+                brace_depth += 1
+            elif char == "}":
+                brace_depth -= 1
+            has_outside_text = has_outside_text or not char.isspace()
+        elif expr.startswith(closer, i):
+            i += len(closer)
+            closer = None
+            continue
+        i += 2 if expr[i] == "\\" else 1
+
+    return closer is None and has_inline_math and has_outside_text
+
+
 def remove_hazardous_latex(expr: str) -> str:
     """ Basic regex removal for hazardous commands
 
