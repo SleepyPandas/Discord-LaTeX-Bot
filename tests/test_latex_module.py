@@ -65,6 +65,34 @@ class LatexModuleTestCase(unittest.TestCase):
             "`\\usepackage{tikz-cd}` in the preamble.",
         )
 
+    def test_find_latex_error_explains_unmapped_unicode_character(self):
+        render_request = latex_module._prepare_render_request("☃ + 1", 300)
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "[main.log]\n"
+            "main.tex:9: LaTeX Error: Unicode character ☃ (U+2603)\n"
+            "               not set up for use with LaTeX.\n"
+        )
+
+        result = latex_module.find_latex_error(compiler_log, render_request=render_request)
+
+        self.assertEqual(
+            result,
+            "LaTeX syntax error (line 1): `☃` (U+2603) isn't supported by this renderer; "
+            "replace it with a LaTeX command (for example `\\pi` for `π`).",
+        )
+
+    def test_find_latex_error_names_unicode_character_from_code_point(self):
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "! LaTeX Error: Unicode character \ufffd\ufffd (U+200b)\n"
+            "               not set up for use with LaTeX."
+        )
+
+        result = latex_module.find_latex_error(compiler_log)
+
+        self.assertTrue(result.startswith("LaTeX syntax error: `\u200b` (U+200B) isn't supported"))
+
     def test_find_latex_error_rewrites_missing_brace_inserted_with_render_request_context(self):
         render_request = latex_module._prepare_render_request(r"\sqrt{2", 300)
         compiler_log = (
@@ -120,6 +148,26 @@ class LatexModuleTestCase(unittest.TestCase):
         result = latex_module.find_latex_error(compiler_log, render_request=render_request)
         self.assertIn(r"`\Lamda` is undefined", result)
         self.assertNotIn(r"`\mu`", result)
+        self.assertIn(r"Did you mean `\Lambda`?", result)
+
+    def test_find_latex_error_suggests_close_command_for_typo(self):
+        render_request = latex_module._prepare_render_request(r"\frax{1}{2}", 300)
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "[main.log]\n"
+            "main.tex:9: Undefined control sequence.\n"
+            "l.9 $\\displaystyle \\frax\n"
+            "                        {1}{2}$\n"
+        )
+
+        result = latex_module.find_latex_error(compiler_log, render_request=render_request)
+
+        self.assertEqual(
+            result,
+            "LaTeX command error (line 1): `\\frax` is undefined. "
+            "Check the command name or add the required package. "
+            "Did you mean `\\frac`?",
+        )
 
     def test_find_latex_error_formats_plain_latex_error_messages(self):
         compiler_log = (
@@ -195,6 +243,77 @@ class LatexModuleTestCase(unittest.TestCase):
             result,
             "LaTeX syntax error (line 3): [mypkg] Here is a very long error message that will definitely exceed seventy nine characters and wrap onto the next line.",
         )
+
+    def test_find_latex_error_explains_pgfplots_implicit_multiplication(self):
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "/tmp/latex-bot/latex-314wn2q0/main.tex:21: Package PGF Math Error: "
+            "Unknown operator `x' or `x@' (in '2x').\n"
+            "\n"
+            "See the PGF Math package documentation for explanation.\n"
+            "Type  H <return>  for immediate help.\n"
+            " ...\n"
+            "\n"
+            "l.21 \\addplot [thick, blue] {2x};\n"
+        )
+
+        result = latex_module.find_latex_error(compiler_log)
+
+        self.assertEqual(
+            result,
+            "LaTeX syntax error (line 21): pgfplots needs explicit multiplication: "
+            "write `2*x` instead of `2x`.",
+        )
+
+    def test_find_latex_error_pgfplots_hint_keeps_user_snippet(self):
+        source = (
+            "\\begin{tikzpicture}\n"
+            "\\begin{axis}\n"
+            "\\addplot [thick, blue] {2x};\n"
+            "\\end{axis}\n"
+            "\\end{tikzpicture}"
+        )
+        render_request = latex_module._prepare_render_request(source, 300)
+        generated_line_no = next(
+            generated
+            for generated, user in render_request.generated_to_user_line.items()
+            if user == 3
+        )
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            f"main.tex:{generated_line_no}: Package PGF Math Error: "
+            "Unknown operator `x' or `x@' (in '2x').\n"
+        )
+
+        result = latex_module.find_latex_error(compiler_log, render_request=render_request)
+
+        self.assertIn("LaTeX syntax error (line 3): pgfplots needs explicit multiplication", result)
+        self.assertIn("> 3 | \\addplot [thick, blue] {2x};", result)
+        self.assertNotIn("PGF Math Error", result)
+
+    def test_pgf_unknown_operator_message_inserts_explicit_multiplication(self):
+        cases = (
+            ("2x", "2*x"),
+            ("2.5x^2 - 3x + 1", "2.5*x^2 - 3*x + 1"),
+            ("3(x+1)", "3*(x+1)"),
+            ("sin(x)cos(x)", "sin(x)*cos(x)"),
+            ("log10(x) + 4x", "log10(x) + 4*x"),
+        )
+        for expression, explicit in cases:
+            with self.subTest(expression=expression):
+                self.assertEqual(
+                    latex_module._format_pgf_unknown_operator_message(expression),
+                    f"pgfplots needs explicit multiplication: write `{explicit}` instead of `{expression}`.",
+                )
+
+    def test_pgf_unknown_operator_message_falls_back_without_obvious_fix(self):
+        for expression in ("x^2 y", "log10(x)", "1e5x"):
+            with self.subTest(expression=expression):
+                self.assertEqual(
+                    latex_module._format_pgf_unknown_operator_message(expression),
+                    f"pgfplots couldn't read `{expression}`. "
+                    "Write multiplication explicitly with `*`, for example `2*x` instead of `2x`.",
+                )
 
     def test_find_latex_error_handles_package_continuation_lines(self):
         compiler_log = (
@@ -950,6 +1069,49 @@ class LatexModuleTestCase(unittest.TestCase):
         self.assertIn(r"$\displaystyle \frac{1}{2}$", compile_args[0])
         self.assertEqual(compile_kwargs["dpi"], 275)
         self.assertTrue(compile_kwargs["transparent"])
+
+    def test_text_to_latex_converts_unicode_math_symbols_in_generated_latex(self):
+        png_payload = PNG_SIGNATURE + b"unicode-math"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "unicode_render")
+            with patch.object(latex_module, "InlineDviPngRenderer") as mock_dvipng_renderer, patch.object(
+                latex_module,
+                "Latex2PNG",
+            ) as mock_latex2png:
+                mock_dvipng_renderer.return_value.compile.return_value = png_payload
+
+                result = latex_module.text_to_latex(r"x = \frac{-b±\sqrt{b²-4ac}}{2a}", output_base)
+
+        self.assertEqual(result, True)
+        mock_latex2png.assert_not_called()
+        latex_code = mock_dvipng_renderer.return_value.compile.call_args.args[0]
+        self.assertIn(
+            r"$\displaystyle x = \frac{-b\ensuremath{\pm}\sqrt{b\ensuremath{^{2}}-4ac}}{2a}$",
+            latex_code,
+        )
+
+    def test_prepare_render_request_keeps_original_source_for_error_snippets(self):
+        expr = "a = π\n\\foo"
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertEqual(render_request.source_expr, expr)
+        self.assertIn(r"a = \ensuremath{\pi}", render_request.latex_code)
+        self.assertEqual(render_request.generated_to_user_line, {9: 1, 10: 2})
+
+    def test_prepare_render_request_converts_unicode_math_in_standalone_fragments(self):
+        expr = "\\begin{tikzpicture}\\node {π};\\end{tikzpicture}"
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertEqual(render_request.input_kind, "structured")
+        self.assertIn(r"\node {\ensuremath{\pi}};", render_request.latex_code)
+
+    def test_prepare_render_request_leaves_unicode_in_full_documents_untouched(self):
+        expr = "\\documentclass{article}\n\\begin{document}\nπ\n\\end{document}"
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertIn("\nπ\n", render_request.latex_code)
+        self.assertNotIn(r"\ensuremath", render_request.latex_code)
 
     def test_text_to_latex_falls_back_to_pdf_renderer_when_dvipng_fails(self):
         png_payload = PNG_SIGNATURE + b"fallback-pdf"

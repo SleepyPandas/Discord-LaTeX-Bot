@@ -2,7 +2,9 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from command_suggestions import suggest_command
 from modified_packages import InlineDviPngRenderer, Latex2PNG
+from unicode_math import replace_unicode_math
 
 _logger = logging.getLogger(__name__)
 _UNKNOWN_COMPILE_ERROR = (
@@ -30,7 +32,17 @@ _TRUNCATED_COMPLEX_DOC_ERROR_RE = re.compile(
     r"file\s+ended\s+while\s+scanning\s+use\s+of\s+\\end\b",
     re.IGNORECASE,
 )
+_UNICODE_CHARACTER_NOT_SET_UP_RE = re.compile(
+    r"Unicode character .*?\(U\+([0-9A-Fa-f]{4,6})\)\s*not set up",
+    re.IGNORECASE,
+)
 _COMMAND_TOKEN_RE = re.compile(r"\\+[A-Za-z@]+")
+_PGF_UNKNOWN_OPERATOR_RE = re.compile(r"PGF Math Error:\s*Unknown operator\b.*?\(in '([^']*)'\)")
+# A number or ")" directly followed by a letter or "(", as in "2x" or "sin(x)cos(x)".
+# Digits inside names like "log10" and scientific notation like "1e5" are left alone.
+_IMPLICIT_MULTIPLICATION_RE = re.compile(
+    r"(?:(?<![A-Za-z_\d.])(?:\d+(?:\.\d+)?|\.\d+)(?![eE][-+]?\d)|\))(?=[A-Za-z(])"
+)
 _ENVIRONMENT_TOKEN_RE = re.compile(r"\\(begin|end)\{([^}]+)\}")
 _PACKAGE_IMPORT_RE = re.compile(
     r"\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{([^}]+)\}",
@@ -877,8 +889,10 @@ def _prepare_render_request(expr: str, dpi: int) -> RenderRequest:
         and (_is_full_document(stripped) or _needs_standalone_document_shell(stripped))
     ):
         preflight_issue = None
+    # Full documents own their preamble, so their Unicode handling is left to the user.
+    render_expr = expr if r"\documentclass" in stripped else replace_unicode_math(expr)
     if _is_full_document(stripped) or _needs_standalone_document_shell(stripped):
-        latex_code, line_map = _normalize_full_document_with_line_map(expr)
+        latex_code, line_map = _normalize_full_document_with_line_map(render_expr)
         return RenderRequest(
             source_expr=stripped,
             latex_code=latex_code,
@@ -888,10 +902,10 @@ def _prepare_render_request(expr: str, dpi: int) -> RenderRequest:
             generated_to_user_line=line_map,
             preflight_issue=preflight_issue,
         )
-    inline_expr = remove_superfluous(expr)
+    inline_expr = remove_superfluous(render_expr)
     latex_code, line_map = _build_inline_document_with_line_map(
         inline_expr,
-        is_text=_is_text_with_inline_math(stripped),
+        is_text=_is_text_with_inline_math(render_expr.strip()),
     )
     return RenderRequest(
         source_expr=stripped,
@@ -1322,6 +1336,16 @@ def _extract_best_command(
     return None
 
 
+def _format_pgf_unknown_operator_message(expression: str) -> str:
+    explicit = _IMPLICIT_MULTIPLICATION_RE.sub(lambda match: match.group(0) + "*", expression)
+    if explicit != expression:
+        return f"pgfplots needs explicit multiplication: write `{explicit}` instead of `{expression}`."
+    return (
+        f"pgfplots couldn't read `{expression}`. "
+        "Write multiplication explicitly with `*`, for example `2*x` instead of `2x`."
+    )
+
+
 def _format_environment_error(
     env_name: str,
     line_no: int | None,
@@ -1355,6 +1379,17 @@ def _classify_compile_error(
         render_request.source_expr if render_request else None,
         user_line_no,
     )
+
+    unicode_match = _UNICODE_CHARACTER_NOT_SET_UP_RE.search(log_text)
+    if unicode_match:
+        code_point = unicode_match.group(1).upper()
+        return _format_user_error(
+            "LaTeX syntax error",
+            f"`{chr(int(code_point, 16))}` (U+{code_point}) isn't supported by this renderer; "
+            "replace it with a LaTeX command (for example `\\pi` for `π`).",
+            user_line_no,
+            snippet=snippet,
+        )
 
     file_ended_match = re.search(
         r"file\s+ended\s+while\s+scanning\s+use\s+of\s+(\\[A-Za-z@]+)",
@@ -1417,15 +1452,28 @@ def _classify_compile_error(
                 user_line_no = exact_user_line
                 snippet = _format_source_snippet(render_request.source_expr, user_line_no)
         if command:
+            message = f"`{command}` is undefined. Check the command name or add the required package."
+            suggestion = suggest_command(command)
+            if suggestion:
+                message += f" Did you mean `{suggestion}`?"
             return _format_user_error(
                 "LaTeX command error",
-                f"`{command}` is undefined. Check the command name or add the required package.",
+                message,
                 user_line_no,
                 snippet=snippet,
             )
         return _format_user_error(
             "LaTeX command error",
             "An undefined command was used. Check the command name or add the required package.",
+            user_line_no,
+            snippet=snippet,
+        )
+
+    pgf_operator_match = _PGF_UNKNOWN_OPERATOR_RE.search(log_text)
+    if pgf_operator_match:
+        return _format_user_error(
+            "LaTeX syntax error",
+            _format_pgf_unknown_operator_message(pgf_operator_match.group(1)),
             user_line_no,
             snippet=snippet,
         )
@@ -1670,7 +1718,7 @@ def _is_text_with_inline_math(expr: str) -> bool:
                 i += len(opener)
                 continue
             char = expr[i]
-            if char in _MATH_ONLY_CHARS:
+            if brace_depth == 0 and char in _MATH_ONLY_CHARS:
                 return False
             if char == "{":
                 brace_depth += 1
