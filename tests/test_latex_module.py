@@ -1,16 +1,26 @@
+import shutil
 import sys
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import latex_module
+from PIL import Image
 
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 FULL_DOCUMENT = r"\documentclass{article}\begin{document}x\end{document}"
+_HAS_LATEX = shutil.which("latex") is not None and shutil.which("dvipng") is not None
+
+
+def _png_bytes_from_image(image: Image.Image) -> bytes:
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 class LatexModuleTestCase(unittest.TestCase):
@@ -867,7 +877,7 @@ class LatexModuleTestCase(unittest.TestCase):
     def test_normalize_full_document_adds_standalone_class_when_missing(self):
         result = latex_module._normalize_full_document(r"\begin{document}x\end{document}")
 
-        self.assertTrue(result.startswith(r"\documentclass[varwidth,border=1mm]{standalone}"))
+        self.assertTrue(result.startswith(r"\documentclass[varwidth,border=4pt]{standalone}"))
         self.assertIn(r"\begin{document}x\end{document}", result)
 
     def test_normalize_full_document_wraps_bare_tikzpicture_in_document_body(self):
@@ -936,7 +946,7 @@ class LatexModuleTestCase(unittest.TestCase):
             self.assertEqual(result, True)
 
         compile_args, compile_kwargs = mock_renderer.compile.call_args
-        self.assertIn(r"\documentclass[border=1mm]{standalone}", compile_args[0])
+        self.assertIn(r"\documentclass[border=4pt]{standalone}", compile_args[0])
         self.assertIn(r"\begin{document}", compile_args[0])
         self.assertIn(r"$\displaystyle \frac{1}{2}$", compile_args[0])
         self.assertEqual(compile_kwargs["dpi"], 275)
@@ -1127,7 +1137,7 @@ class LatexModuleTestCase(unittest.TestCase):
 
         mock_dvipng_renderer.assert_not_called()
         compile_args, compile_kwargs = mock_renderer.compile.call_args
-        self.assertIn(r"\documentclass[varwidth,border=1mm]{standalone}", compile_args[0])
+        self.assertIn(r"\documentclass[varwidth,border=4pt]{standalone}", compile_args[0])
         self.assertIn(r"\begin{document}x\end{document}", compile_args[0])
         self.assertEqual(compile_kwargs["compiler"], "pdflatex")
         self.assertEqual(compile_kwargs["dpi"], 300)
@@ -1161,7 +1171,7 @@ class LatexModuleTestCase(unittest.TestCase):
             mock_dvipng_renderer.assert_not_called()
             mock_renderer.compile.assert_called_once()
             compile_args, compile_kwargs = mock_renderer.compile.call_args
-            self.assertIn(r"\documentclass[varwidth,border=1mm]{standalone}", compile_args[0])
+            self.assertIn(r"\documentclass[varwidth,border=4pt]{standalone}", compile_args[0])
             self.assertIn(r"we can assume $\angle POQ = \angle OQR = 60^\circ$", compile_args[0])
             self.assertEqual(compile_kwargs["compiler"], "pdflatex")
             self.assertEqual(compile_kwargs["dpi"], 300)
@@ -1477,6 +1487,79 @@ class LatexModuleTestCase(unittest.TestCase):
             expr, line_no=1, context_lines=0, max_total_length=0
         )
         self.assertEqual(snippet_zero_total, "")
+
+    def test_trim_and_pad_png_transparent_ink_at_edge(self):
+        image = Image.new("RGBA", (20, 10), (0, 0, 0, 0))
+        # Ink touches the left edge so a naive crop would still clip without padding.
+        for y in range(10):
+            image.putpixel((0, y), (255, 255, 255, 255))
+
+        result = latex_module._trim_and_pad_png(
+            _png_bytes_from_image(image),
+            dpi=200,
+            transparent=True,
+        )
+        trimmed = Image.open(BytesIO(result))
+        pad_px = max(1, int(round(200 * latex_module._PNG_PAD_INCHES)))
+
+        self.assertEqual(trimmed.mode, "RGBA")
+        # Cropped ink is 1px wide x 10px tall, then padded on all sides.
+        self.assertEqual(trimmed.size, (1 + 2 * pad_px, 10 + 2 * pad_px))
+        # Outer columns must be fully transparent (no ink on the edge).
+        for y in range(trimmed.height):
+            self.assertEqual(trimmed.getpixel((0, y))[3], 0)
+            self.assertEqual(trimmed.getpixel((trimmed.width - 1, y))[3], 0)
+
+    def test_trim_and_pad_png_fully_transparent_returns_original(self):
+        image = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
+        original = _png_bytes_from_image(image)
+
+        result = latex_module._trim_and_pad_png(original, dpi=300, transparent=True)
+
+        self.assertEqual(result, original)
+
+    def test_trim_and_pad_png_opaque_white_background(self):
+        image = Image.new("RGB", (30, 20), (255, 255, 255))
+        for x in range(5, 15):
+            for y in range(5, 15):
+                image.putpixel((x, y), (0, 0, 0))
+
+        result = latex_module._trim_and_pad_png(
+            _png_bytes_from_image(image),
+            dpi=100,
+            transparent=False,
+        )
+        trimmed = Image.open(BytesIO(result))
+        pad_px = max(1, int(round(100 * latex_module._PNG_PAD_INCHES)))
+
+        self.assertEqual(trimmed.mode, "RGB")
+        self.assertEqual(trimmed.size, (10 + 2 * pad_px, 10 + 2 * pad_px))
+        self.assertEqual(trimmed.getpixel((0, 0)), (255, 255, 255))
+        self.assertEqual(trimmed.getpixel((pad_px, pad_px)), (0, 0, 0))
+
+    @unittest.skipUnless(_HAS_LATEX, "latex/dvipng not available")
+    def test_render_limit_definition_has_no_edge_ink(self):
+        expr = (
+            r"\forall\varepsilon>0\exists\delta>0:"
+            r"|x-a|<\delta\Rightarrow|f(x)-L|<\varepsilon"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "limit_def")
+            result = latex_module.text_to_latex(expr, output_base, dpi=300)
+            self.assertEqual(result, True)
+            image = Image.open(f"{output_base}.png").convert("RGBA")
+
+        for y in range(image.height):
+            self.assertEqual(
+                image.getpixel((0, y))[3],
+                0,
+                msg=f"left edge ink at y={y}",
+            )
+            self.assertEqual(
+                image.getpixel((image.width - 1, y))[3],
+                0,
+                msg=f"right edge ink at y={y}",
+            )
 
 
 if __name__ == "__main__":

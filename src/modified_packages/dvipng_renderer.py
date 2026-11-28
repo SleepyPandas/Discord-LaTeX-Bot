@@ -64,10 +64,10 @@ class InlineDviPngRenderer(LatexCompiler):
 
     def _run_dvipng(self, working_dir: Path, transparent: bool, dpi: int) -> None:
         background = "Transparent" if transparent else "White"
+        # Omit -T tight so standalone's papersize (including border) is
+        # preserved. Glyphs that ink outside their TeX boxes are otherwise clipped.
         command = [
             "dvipng",
-            "-T",
-            "tight",
             "-bg",
             background,
             "-D",
