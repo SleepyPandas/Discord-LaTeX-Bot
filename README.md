@@ -53,8 +53,8 @@ I wanted a tool that could render LateX in DMs and on Servers. Addtionally I wan
 
 | Command | Description |
 | --- | --- |
-| `/latex` | Open the LaTeX editor modal and render the submitted code into a PNG image. |
-| `/latex-inline <latex_code>` | Render single-line LaTeX directly from the slash command input. |
+| `/latex [size]` | Open the LaTeX editor modal and render the submitted code into a PNG image. |
+| `/latex-inline <latex_code> [size]` | Render single-line LaTeX directly from the slash command input. |
 | `/help` | Show command and usage guidance. |
 | `/ping` | Health check command. |
 
@@ -196,7 +196,8 @@ python -m unittest tests.test_bot_modal_flow
 - If you submit plain math without delimiters, the bot auto-wraps it as `\[...\]`.
 - Existing delimiters such as `$...$`, `$$...$$`, and `\[...\]` are still accepted.
 - Rendered equations include an **Edit** button (`✏️`) that re-opens the LaTeX modal pre-filled with that message's source code.
-- All renders use a standardized resolution of `300` DPI and support up to `4000` characters.
+- Renders default to `300` DPI (Large). The optional `size` argument on `/latex` and `/latex-inline` selects Small (`150`), Normal (`225`), Large (`300`) or Huge (`450`), and Edit/Fix keeps the chosen size.
+- Input is limited to `4000` characters.
 - Large requests and high DPI are constrained to protect responsiveness.
 
 ## Local Monitoring Dashboard
