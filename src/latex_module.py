@@ -980,19 +980,18 @@ def _normalize_full_document(expr: str) -> str:
 
 def _build_inline_document_with_line_map(expr: str) -> tuple[str, dict[int, int]]:
     opts = "[varwidth,border=1mm]" if _TOP_LEVEL_DISPLAY_MATH_ENV_RE.search(expr) else "[border=1mm]"
-    generated = (
-        rf"\documentclass{opts}{{standalone}}" "\n"
-        r"\usepackage{amsmath}" "\n"
-        r"\usepackage{amssymb}" "\n"
-        r"\usepackage{amsfonts}" "\n"
-        r"\usepackage{xcolor}" "\n"
-        r"\definecolor{customtext}{HTML}{FFFFFF}" "\n"
-        r"\begin{document}" "\n"
-        r"\color{customtext}" "\n"
-        f"{expr}\n"
-        r"\end{document}"
-    )
-    return generated, _offset_line_map(expr, 9)
+    header_lines = [
+        rf"\documentclass{opts}{{standalone}}",
+        r"\usepackage{amsmath}",
+        r"\usepackage{amssymb}",
+        r"\usepackage{amsfonts}",
+        r"\usepackage{xcolor}",
+        r"\definecolor{customtext}{HTML}{FFFFFF}",
+        r"\begin{document}",
+        r"\color{customtext}",
+    ]
+    generated = "\n".join([*header_lines, expr, r"\end{document}"])
+    return generated, _offset_line_map(expr, len(header_lines) + 1)
 
 
 def _build_inline_document(expr: str) -> str:
