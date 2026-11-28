@@ -230,9 +230,27 @@ class MetricsStoreTestCase(unittest.TestCase):
                 "latex_code": r"\frac{3}{4}",
                 "user_id": "777",
                 "message_id": "55555",
+                "dpi": 300,
             },
         )
         self.assertIsNone(metrics_store.get_render_by_message_id(self.db_path, 99999))
+
+    def test_get_render_by_message_id_returns_stored_dpi(self):
+        metrics_store.init_metrics_db(self.db_path)
+        metrics_store.record_latex_event(
+            db_path=self.db_path,
+            source="inline",
+            status="success",
+            dpi=450,
+            user_id=42,
+            duration_ms=90,
+            latex_code=r"\pi",
+            message_id=10101,
+        )
+
+        render_info = metrics_store.get_render_by_message_id(self.db_path, 10101)
+        self.assertEqual(render_info["dpi"], 450)
+        self.assertEqual(render_info["latex_code"], r"\pi")
 
 
 if __name__ == "__main__":

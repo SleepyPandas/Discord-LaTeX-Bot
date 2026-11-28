@@ -264,7 +264,7 @@ def get_render_by_message_id(
             conn.row_factory = sqlite3.Row
             row = conn.execute(
                 """
-                SELECT latex_code, user_id, message_id
+                SELECT latex_code, user_id, message_id, dpi
                 FROM latex_events
                 WHERE message_id = ?
                   AND status = 'success'
@@ -289,4 +289,5 @@ def get_render_by_message_id(
         "latex_code": row["latex_code"],
         "user_id": row["user_id"],
         "message_id": row["message_id"],
+        "dpi": row["dpi"],
     }

@@ -39,6 +39,20 @@ LATEX_COMPILE_CONCURRENCY = _read_int_env("LATEX_COMPILE_CONCURRENCY", 3)
 LATEX_MAX_QUEUE = _read_int_env("LATEX_MAX_QUEUE", 20)
 DEFAULT_DPI = 300
 
+# User-facing size presets mapped to render DPI.
+RENDER_SIZE_CHOICES = [
+    app_commands.Choice(name="Small", value=150),
+    app_commands.Choice(name="Normal", value=225),
+    app_commands.Choice(name="Large", value=300),
+    app_commands.Choice(name="Huge", value=450),
+]
+
+
+def _resolve_render_dpi(size: app_commands.Choice[int] | None) -> int:
+    if size is None:
+        return DEFAULT_DPI
+    return int(size.value)
+
 class CompileQueue:
     def __init__(self, max_concurrent: int = 3, max_queued: int = 20):
         self._max_concurrent = max_concurrent
@@ -435,20 +449,26 @@ class LatexCodeModal(discord.ui.Modal):
         *,
         original_code: str = "",
         title: str = "Enter LaTeX Code",
+        dpi: int = DEFAULT_DPI,
     ):
         super().__init__(title=title)
         self.latex_input.default = original_code
+        self.dpi = dpi
 
     async def on_submit(self, interaction: discord.Interaction):
         await handle_latex_compilation(
-            interaction, self.latex_input.value, source="modal"
+            interaction,
+            self.latex_input.value,
+            source="modal",
+            dpi=self.dpi,
         )
 
 
 class FixCodeView(discord.ui.View):
-    def __init__(self, latex_code: str):
+    def __init__(self, latex_code: str, dpi: int = DEFAULT_DPI):
         super().__init__(timeout=None)
         self.latex_code = latex_code
+        self.dpi = dpi
 
     @discord.ui.button(label="Fix Code", style=discord.ButtonStyle.danger, emoji="🔧")
     async def fix_code_button(
@@ -457,6 +477,7 @@ class FixCodeView(discord.ui.View):
         modal = LatexCodeModal(
             original_code=self.latex_code,
             title="Fix LaTeX Code",
+            dpi=self.dpi,
         )
         await interaction.response.send_modal(modal)
 
@@ -468,6 +489,7 @@ class EditRenderView(discord.ui.View):
     def __init__(
         self,
         latex_code: str | None = None,
+        dpi: int = DEFAULT_DPI,
     ):
         super().__init__(
             timeout=None
@@ -475,6 +497,7 @@ class EditRenderView(discord.ui.View):
             else EDIT_RENDER_VIEW_CACHE_TIMEOUT_SECONDS
         )
         self.latex_code = latex_code
+        self.dpi = dpi
 
     @discord.ui.button(
         label="Edit",
@@ -486,6 +509,7 @@ class EditRenderView(discord.ui.View):
         self, interaction: discord.Interaction, button: discord.ui.Button
     ):
         latex_code = self.latex_code
+        dpi = self.dpi
         if not latex_code:
             message = getattr(interaction, "message", None)
             render_info = None
@@ -499,6 +523,9 @@ class EditRenderView(discord.ui.View):
                     )
             if render_info and render_info.get("latex_code"):
                 latex_code = render_info.get("latex_code")
+                stored_dpi = render_info.get("dpi")
+                if isinstance(stored_dpi, int) and stored_dpi > 0:
+                    dpi = stored_dpi
 
         if not latex_code:
             await interaction.response.send_message(
@@ -510,6 +537,7 @@ class EditRenderView(discord.ui.View):
         modal = LatexCodeModal(
             original_code=latex_code,
             title="Edit LaTeX Code",
+            dpi=dpi,
         )
         await interaction.response.send_modal(modal)
 
@@ -518,6 +546,7 @@ async def handle_latex_compilation(
     interaction: discord.Interaction,
     latex_code: str,
     source: str = "modal",
+    dpi: int = DEFAULT_DPI,
 ):
     if not interaction.response.is_done():
         await interaction.response.defer(thinking=True)
@@ -531,8 +560,8 @@ async def handle_latex_compilation(
 
     try:
         output, duration_ms = await compile_queue.execute(
-            loop, text_to_latex, latex_code, unique_id, DEFAULT_DPI,
-            notify_coro=notify_slash, timeout=15.0, user_id=interaction.user.id, source=source, dpi=DEFAULT_DPI
+            loop, text_to_latex, latex_code, unique_id, dpi,
+            notify_coro=notify_slash, timeout=15.0, user_id=interaction.user.id, source=source, dpi=dpi
         )
         if output == "REJECTED":
             return
@@ -541,12 +570,12 @@ async def handle_latex_compilation(
             "LaTeX compile timeout user_id=%s request_id=%s dpi=%s",
             interaction.user.id,
             unique_id,
-            DEFAULT_DPI,
+            dpi,
         )
         _safe_record_latex_event(
             source=source,
             status="timeout",
-            dpi=DEFAULT_DPI,
+            dpi=dpi,
             user_id=interaction.user.id,
             error_message="LaTeX compilation timed out",
             latex_code=latex_code,
@@ -556,7 +585,7 @@ async def handle_latex_compilation(
             description="LaTeX compilation took too long. Please try again later or simplify your LaTeX code.",
             color=Color.red(),
         )
-        view = FixCodeView(latex_code)
+        view = FixCodeView(latex_code, dpi=dpi)
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         return
     except Exception as exc:
@@ -564,12 +593,12 @@ async def handle_latex_compilation(
             "LaTeX compile internal error user_id=%s request_id=%s dpi=%s",
             interaction.user.id,
             unique_id,
-            DEFAULT_DPI,
+            dpi,
         )
         _safe_record_latex_event(
             source=source,
             status="internal_error",
-            dpi=DEFAULT_DPI,
+            dpi=dpi,
             user_id=interaction.user.id,
             error_message=str(exc),
             latex_code=latex_code,
@@ -579,7 +608,7 @@ async def handle_latex_compilation(
             description="Unexpected compile error. Please try again in a moment.",
             color=Color.red(),
         )
-        view = FixCodeView(latex_code)
+        view = FixCodeView(latex_code, dpi=dpi)
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         return
 
@@ -592,7 +621,7 @@ async def handle_latex_compilation(
         file = discord.File(f"{unique_id}.png", filename=f"{unique_id}.png")
         embed = discord.Embed(color=Color.blue())
         embed.set_image(url=f"attachment://{unique_id}.png")
-        edit_view = EditRenderView(latex_code)
+        edit_view = EditRenderView(latex_code, dpi=dpi)
         sent_msg = await interaction.followup.send(
             embed=embed,
             file=file,
@@ -604,7 +633,7 @@ async def handle_latex_compilation(
         _safe_record_latex_event(
             source=source,
             status="success",
-            dpi=DEFAULT_DPI,
+            dpi=dpi,
             user_id=interaction.user.id,
             duration_ms=duration_ms,
             latex_code=latex_code,
@@ -628,7 +657,7 @@ async def handle_latex_compilation(
         _safe_record_latex_event(
             source=source,
             status="compile_error",
-            dpi=DEFAULT_DPI,
+            dpi=dpi,
             user_id=interaction.user.id,
             error_message=str(output),
             duration_ms=duration_ms,
@@ -639,7 +668,7 @@ async def handle_latex_compilation(
             description=_format_compile_error_description(str(output)),
             color=Color.red(),
         )
-        view = FixCodeView(latex_code)
+        view = FixCodeView(latex_code, dpi=dpi)
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         return
 
@@ -659,8 +688,15 @@ async def ping(interaction: discord.Interaction):
 @bot.tree.command(name="latex", description="Open a modal to enter LaTeX code")
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-async def latex(interaction: discord.Interaction):
-    await interaction.response.send_modal(LatexCodeModal())
+@app_commands.describe(size="Render size (default: Large)")
+@app_commands.choices(size=RENDER_SIZE_CHOICES)
+async def latex(
+    interaction: discord.Interaction,
+    size: app_commands.Choice[int] | None = None,
+):
+    await interaction.response.send_modal(
+        LatexCodeModal(dpi=_resolve_render_dpi(size))
+    )
 
 
 @bot.tree.command(
@@ -669,11 +705,21 @@ async def latex(interaction: discord.Interaction):
 )
 @app_commands.allowed_installs(guilds=True, users=True)
 @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-async def latex_inline(interaction: discord.Interaction, latex_code: str):
+@app_commands.describe(
+    latex_code="LaTeX code to render",
+    size="Render size (default: Large)",
+)
+@app_commands.choices(size=RENDER_SIZE_CHOICES)
+async def latex_inline(
+    interaction: discord.Interaction,
+    latex_code: str,
+    size: app_commands.Choice[int] | None = None,
+):
     await handle_latex_compilation(
         interaction,
         latex_code,
         source="inline",
+        dpi=_resolve_render_dpi(size),
     )
 
 
@@ -725,8 +771,8 @@ async def help(interaction: discord.Interaction):
         name="Commands",
         value="```\n"
         "/help                         help and info guide\n\n"
-        "/latex                        LaTeX editor modal\n\n"
-        "/latex-inline                 Single-line slash LaTeX\n\n"
+        "/latex [size]                 LaTeX editor modal\n\n"
+        "/latex-inline [size]          Single-line slash LaTeX\n\n"
         "/ping                         See if I'm awake!\n"
         "```",
         inline=False,
@@ -736,6 +782,7 @@ async def help(interaction: discord.Interaction):
         name="Tips",
         value=(
             "• Click the ✏️ Edit button on any render to view or tweak its LaTeX code.\n"
+            "• Optional size: Small, Normal, Large (default), or Huge.\n"
             "• There will be an attemped auto-wrap for missing delimiters.\n"
             "• Press the up arrow key (↑) in chat to recall a previous message.\n"
             "• Display math environments like align*, gather*, multline* and "

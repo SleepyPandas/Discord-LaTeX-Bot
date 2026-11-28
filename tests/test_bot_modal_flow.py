@@ -197,9 +197,17 @@ def _install_bot_import_stubs() -> None:
         def run(self, *args, **kwargs):
             return None
 
+    class DummyChoice:
+        def __init__(self, *, name, value):
+            self.name = name
+            self.value = value
+
     app_commands_module = types.SimpleNamespace(
         allowed_contexts=lambda **kwargs: (lambda func: func),
         allowed_installs=lambda **kwargs: (lambda func: func),
+        describe=lambda **kwargs: (lambda func: func),
+        choices=lambda **kwargs: (lambda func: func),
+        Choice=DummyChoice,
     )
 
     ui_module = types.SimpleNamespace(
@@ -345,8 +353,44 @@ class BotModalFlowTestCase(unittest.TestCase):
             asyncio.run(modal.on_submit(interaction))
 
         mock_handler.assert_awaited_once_with(
-            interaction, r"\frac{1}{2}", source="modal"
+            interaction, r"\frac{1}{2}", source="modal", dpi=self.bot.DEFAULT_DPI
         )
+
+    def test_modal_submit_preserves_custom_dpi(self):
+        interaction = SimpleNamespace()
+        modal = self.bot.LatexCodeModal(original_code="", dpi=150)
+        modal.latex_input.value = r"\alpha"
+
+        with patch.object(
+            self.bot, "handle_latex_compilation", new=AsyncMock()
+        ) as mock_handler:
+            asyncio.run(modal.on_submit(interaction))
+
+        mock_handler.assert_awaited_once_with(
+            interaction, r"\alpha", source="modal", dpi=150
+        )
+
+    def test_resolve_render_dpi_maps_size_presets(self):
+        self.assertEqual(self.bot._resolve_render_dpi(None), 300)
+        for choice in self.bot.RENDER_SIZE_CHOICES:
+            self.assertEqual(
+                self.bot._resolve_render_dpi(choice),
+                choice.value,
+            )
+        expected = {"Small": 150, "Normal": 225, "Large": 300, "Huge": 450}
+        actual = {choice.name: choice.value for choice in self.bot.RENDER_SIZE_CHOICES}
+        self.assertEqual(actual, expected)
+
+    def test_latex_command_opens_modal_with_selected_size(self):
+        interaction = SimpleNamespace(response=SimpleNamespace(send_modal=AsyncMock()))
+        size = self.bot.app_commands.Choice(name="Huge", value=450)
+
+        asyncio.run(self.bot.latex(interaction, size=size))
+
+        interaction.response.send_modal.assert_awaited_once()
+        modal = interaction.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, self.bot.LatexCodeModal)
+        self.assertEqual(modal.dpi, 450)
 
     def test_latex_inline_command_routes_to_compile_handler(self):
         interaction = SimpleNamespace()
@@ -357,11 +401,29 @@ class BotModalFlowTestCase(unittest.TestCase):
             asyncio.run(self.bot.latex_inline(interaction, r"\alpha+\beta"))
 
         mock_handler.assert_awaited_once_with(
-            interaction, r"\alpha+\beta", source="inline"
+            interaction,
+            r"\alpha+\beta",
+            source="inline",
+            dpi=self.bot.DEFAULT_DPI,
+        )
+
+    def test_latex_inline_command_passes_selected_size_dpi(self):
+        interaction = SimpleNamespace()
+        size = self.bot.app_commands.Choice(name="Small", value=150)
+
+        with patch.object(
+            self.bot, "handle_latex_compilation", new=AsyncMock()
+        ) as mock_handler:
+            asyncio.run(
+                self.bot.latex_inline(interaction, r"\beta", size=size)
+            )
+
+        mock_handler.assert_awaited_once_with(
+            interaction, r"\beta", source="inline", dpi=150
         )
 
     def test_fix_code_button_opens_prefilled_modal(self):
-        view = self.bot.FixCodeView("latex \\alpha + \\beta")
+        view = self.bot.FixCodeView("latex \\alpha + \\beta", dpi=225)
         interaction = SimpleNamespace(response=SimpleNamespace(send_modal=AsyncMock()))
 
         asyncio.run(view.fix_code_button(interaction, object()))
@@ -371,6 +433,7 @@ class BotModalFlowTestCase(unittest.TestCase):
         self.assertIsInstance(modal, self.bot.LatexCodeModal)
         self.assertEqual(modal.title, "Fix LaTeX Code")
         self.assertEqual(modal.latex_input.default, r"latex \alpha + \beta")
+        self.assertEqual(modal.dpi, 225)
 
     def test_handle_latex_compilation_records_latex_code_on_failure(self):
         interaction = SimpleNamespace(
@@ -449,6 +512,7 @@ class BotModalFlowTestCase(unittest.TestCase):
         send_kwargs = interaction.followup.send.await_args.kwargs
         self.assertIsInstance(send_kwargs["view"], self.bot.EditRenderView)
         self.assertEqual(send_kwargs["view"].latex_code, r"\frac{a}{b}")
+        self.assertEqual(send_kwargs["view"].dpi, 300)
         self.assertEqual(
             send_kwargs["view"].timeout,
             self.bot.EDIT_RENDER_VIEW_CACHE_TIMEOUT_SECONDS,
@@ -463,6 +527,35 @@ class BotModalFlowTestCase(unittest.TestCase):
             duration_ms=85,
             latex_code=r"\frac{a}{b}",
             message_id=424242,
+        )
+
+    def test_handle_latex_compilation_uses_requested_dpi(self):
+        sent_message = SimpleNamespace(id=777)
+        interaction = SimpleNamespace(
+            response=SimpleNamespace(is_done=lambda: True, defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock(return_value=sent_message)),
+            user=SimpleNamespace(id=555),
+        )
+        with patch.object(
+            self.bot.compile_queue,
+            "execute",
+            new=AsyncMock(return_value=(True, 40)),
+        ) as mock_execute, patch.object(
+            self.bot, "_safe_record_latex_event"
+        ) as mock_record, patch.object(self.bot.os, "remove"):
+            asyncio.run(
+                self.bot.handle_latex_compilation(
+                    interaction, r"x^2", source="inline", dpi=450
+                )
+            )
+
+        execute_kwargs = mock_execute.await_args.kwargs
+        self.assertEqual(execute_kwargs["dpi"], 450)
+        self.assertEqual(mock_execute.await_args.args[4], 450)
+        self.assertEqual(mock_record.call_args.kwargs["dpi"], 450)
+        self.assertEqual(
+            interaction.followup.send.await_args.kwargs["view"].dpi,
+            450,
         )
 
     def test_edit_render_button_opens_prefilled_modal(self):
@@ -481,6 +574,7 @@ class BotModalFlowTestCase(unittest.TestCase):
                 "latex_code": r"\sum_{i=1}^n i",
                 "user_id": "555",
                 "message_id": "12345",
+                "dpi": 225,
             },
         ):
             asyncio.run(view.edit_render_button(interaction, object()))
@@ -490,6 +584,23 @@ class BotModalFlowTestCase(unittest.TestCase):
         self.assertIsInstance(modal, self.bot.LatexCodeModal)
         self.assertEqual(modal.title, "Edit LaTeX Code")
         self.assertEqual(modal.latex_input.default, r"\sum_{i=1}^n i")
+        self.assertEqual(modal.dpi, 225)
+
+    def test_edit_render_button_keeps_cached_dpi_without_db_lookup(self):
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=555),
+            message=SimpleNamespace(id=1),
+            response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock()),
+        )
+        view = self.bot.EditRenderView(r"\gamma", dpi=150)
+
+        with patch.object(self.bot, "get_render_by_message_id") as mock_lookup:
+            asyncio.run(view.edit_render_button(interaction, object()))
+
+        mock_lookup.assert_not_called()
+        modal = interaction.response.send_modal.await_args.args[0]
+        self.assertEqual(modal.dpi, 150)
+        self.assertEqual(modal.latex_input.default, r"\gamma")
 
     def test_edit_render_button_sends_ephemeral_notice_when_source_unavailable(self):
         message = SimpleNamespace(id=99999)
@@ -540,6 +651,12 @@ class BotModalFlowTestCase(unittest.TestCase):
             embed.footer_kwargs.get("text"),
             f"v{self.bot.__version__} • Created by SleepyPandas",
         )
+        commands_field = next(
+            field for field in embed.fields if field["name"] == "Commands"
+        )
+        tips_field = next(field for field in embed.fields if field["name"] == "Tips")
+        self.assertIn("/latex [size]", commands_field["value"])
+        self.assertIn("Small, Normal, Large (default), or Huge", tips_field["value"])
 
     def test_collect_user_stats_includes_manual_users_value(self):
         self.bot.bot.guilds = [
