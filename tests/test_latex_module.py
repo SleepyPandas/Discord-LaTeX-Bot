@@ -814,6 +814,162 @@ class LatexModuleTestCase(unittest.TestCase):
             with self.subTest(expr=expr):
                 self.assertEqual(latex_module._required_package_lines(expr), [])
 
+    def _generated_line_containing(self, latex_code: str, marker: str) -> int:
+        matches = [
+            line_no
+            for line_no, line in enumerate(latex_code.splitlines(), start=1)
+            if marker in line
+        ]
+        self.assertEqual(len(matches), 1, f"expected one generated line containing {marker!r}")
+        return matches[0]
+
+    def assertMarkerMapsToUserLine(self, render_request, marker: str, user_line_no: int) -> None:
+        generated_line_no = self._generated_line_containing(render_request.latex_code, marker)
+        self.assertEqual(render_request.generated_to_user_line.get(generated_line_no), user_line_no)
+
+    def assertCompileErrorReportedOnUserLine(self, expr: str, marker: str, user_line_no: int) -> None:
+        render_request = latex_module._prepare_render_request(expr, 300)
+        generated_line_no = self._generated_line_containing(render_request.latex_code, marker)
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "[main.log]\n"
+            f"main.tex:{generated_line_no}: Missing number, treated as zero.\n"
+            f"l.{generated_line_no} {marker}"
+        )
+
+        result = latex_module.find_latex_error(compiler_log, render_request=render_request)
+
+        self.assertIn(f"LaTeX syntax error (line {user_line_no}): Missing number, treated as zero.", result)
+
+    def assertPackageLinesBeforeDocument(self, latex_code: str, package_lines: list[str]) -> None:
+        begin_document_line = self._generated_line_containing(latex_code, r"\begin{document}")
+        for package_line in package_lines:
+            self.assertLess(self._generated_line_containing(latex_code, package_line), begin_document_line)
+
+    def test_inline_template_keeps_body_on_line_9_without_auto_packages(self):
+        latex_code, line_map = latex_module._build_inline_document_with_line_map(r"$\frac{1}{2}$")
+
+        self.assertEqual(line_map, {9: 1})
+        self.assertEqual(latex_code.splitlines()[8], r"$\frac{1}{2}$")
+
+    def test_inline_template_adds_packages_and_shifts_body_line(self):
+        latex_code, line_map = latex_module._build_inline_document_with_line_map(r"$\mathscr{F}$")
+
+        self.assertEqual(line_map, {10: 1})
+        self.assertEqual(latex_code.splitlines()[9], r"$\mathscr{F}$")
+        self.assertPackageLinesBeforeDocument(latex_code, [r"\usepackage{mathrsfs}"])
+
+    def test_inline_input_with_auto_package_maps_errors_to_user_lines(self):
+        expr = "\\begin{align*}\n\\mathscr{F} &= 1 \\\\\n\\badcmd &= 2\n\\end{align*}"
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertEqual(render_request.input_kind, "inline")
+        self.assertIn(r"\usepackage{mathrsfs}", render_request.latex_code)
+        self.assertMarkerMapsToUserLine(render_request, r"\mathscr{F}", 2)
+        self.assertMarkerMapsToUserLine(render_request, r"\badcmd", 3)
+        self.assertCompileErrorReportedOnUserLine(expr, r"\badcmd", 3)
+
+    def test_fragment_with_auto_package_maps_errors_to_user_lines(self):
+        expr = "\\usepackage{amsmath}\n\\begin{tikzcd}\nA \\arrow[r] & B \\badcmd\n\\end{tikzcd}"
+        render_request = latex_module._prepare_render_request(expr, 300)
+        latex_code = render_request.latex_code
+
+        self.assertEqual(render_request.input_kind, "structured")
+        self.assertPackageLinesBeforeDocument(latex_code, [r"\usepackage{tikz-cd}"])
+        self.assertLess(
+            self._generated_line_containing(latex_code, r"\usepackage{amsmath}"),
+            self._generated_line_containing(latex_code, r"\usepackage{tikz-cd}"),
+        )
+        self.assertMarkerMapsToUserLine(render_request, r"\usepackage{amsmath}", 1)
+        self.assertMarkerMapsToUserLine(render_request, r"\begin{tikzcd}", 2)
+        self.assertMarkerMapsToUserLine(render_request, r"\badcmd", 3)
+        self.assertCompileErrorReportedOnUserLine(expr, r"\badcmd", 3)
+
+    def test_fragment_auto_package_lines_are_not_mapped_to_user_lines(self):
+        expr = r"\begin{tikzpicture}\begin{axis}\addplot {x};\end{axis}\end{tikzpicture}"
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        for package_line in (r"\usepackage{pgfplots}", r"\pgfplotsset{compat=1.18}"):
+            generated_line_no = self._generated_line_containing(render_request.latex_code, package_line)
+            self.assertNotIn(generated_line_no, render_request.generated_to_user_line)
+        self.assertMarkerMapsToUserLine(render_request, r"\begin{axis}", 1)
+
+    def test_document_without_class_with_auto_package_maps_errors_to_user_lines(self):
+        expr = (
+            "\\usepackage{amsmath}\n"
+            "\\begin{document}\n"
+            "\\begin{tikzcd}\n"
+            "A \\badcmd\n"
+            "\\end{tikzcd}\n"
+            "\\end{document}"
+        )
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertPackageLinesBeforeDocument(render_request.latex_code, [r"\usepackage{tikz-cd}"])
+        self.assertMarkerMapsToUserLine(render_request, r"\usepackage{amsmath}", 1)
+        self.assertMarkerMapsToUserLine(render_request, r"\begin{document}", 2)
+        self.assertMarkerMapsToUserLine(render_request, r"\badcmd", 4)
+        self.assertCompileErrorReportedOnUserLine(expr, r"\badcmd", 4)
+
+    def test_full_document_loads_auto_packages_after_user_preamble(self):
+        expr = (
+            "\\documentclass{article}\n"
+            "\\usepackage[fleqn]{amsmath}\n"
+            "\\begin{document}\n"
+            "$a \\coloneqq b \\badcmd$\n"
+            "\\end{document}"
+        )
+        render_request = latex_module._prepare_render_request(expr, 300)
+        latex_code = render_request.latex_code
+
+        self.assertPackageLinesBeforeDocument(latex_code, [r"\usepackage{mathtools}"])
+        self.assertLess(
+            self._generated_line_containing(latex_code, r"\usepackage[fleqn]{amsmath}"),
+            self._generated_line_containing(latex_code, r"\usepackage{mathtools}"),
+        )
+        self.assertMarkerMapsToUserLine(render_request, r"\documentclass", 1)
+        self.assertMarkerMapsToUserLine(render_request, r"\begin{document}", 3)
+        self.assertMarkerMapsToUserLine(render_request, r"\badcmd", 4)
+        self.assertCompileErrorReportedOnUserLine(expr, r"\badcmd", 4)
+
+    def test_full_document_on_one_line_splits_around_auto_packages(self):
+        expr = r"\documentclass{article}\begin{document}$\mathscr{F}$\end{document}"
+        latex_code, line_map = latex_module._normalize_full_document_with_line_map(expr)
+
+        self.assertEqual(
+            latex_code.splitlines(),
+            [
+                r"\documentclass[varwidth,border=1mm]{standalone}",
+                r"\usepackage{mathrsfs}",
+                r"\begin{document}$\mathscr{F}$\end{document}",
+            ],
+        )
+        self.assertEqual(line_map, {1: 1, 3: 1})
+
+    def test_full_document_skips_commented_begin_document(self):
+        expr = (
+            "\\documentclass{article}\n"
+            "% \\begin{document} comes later\n"
+            "\\begin{document}\n"
+            "$\\mathscr{F}$\n"
+            "\\end{document}"
+        )
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertEqual(
+            self._generated_line_containing(render_request.latex_code, r"\usepackage{mathrsfs}"),
+            3,
+        )
+        self.assertMarkerMapsToUserLine(render_request, "comes later", 2)
+        self.assertMarkerMapsToUserLine(render_request, r"\mathscr{F}", 4)
+
+    def test_full_document_without_auto_packages_keeps_identity_line_map(self):
+        expr = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}"
+        latex_code, line_map = latex_module._normalize_full_document_with_line_map(expr)
+
+        self.assertEqual(len(latex_code.splitlines()), 4)
+        self.assertEqual(line_map, {1: 1, 2: 2, 3: 3, 4: 4})
+
     def test_normalize_full_document_adds_standalone_class_when_missing(self):
         result = latex_module._normalize_full_document(r"\begin{document}x\end{document}")
 

@@ -999,24 +999,58 @@ def _maybe_wrap_raw_tikz_body_with_line_map(
     return body, body_map
 
 
+def _find_begin_document(text: str) -> tuple[int, int] | None:
+    """Return (offset, line number) of the first uncommented `\\begin{document}`."""
+    line_start = 0
+    for line_no, line in enumerate(text.splitlines(keepends=True), start=1):
+        column = _COMMENT_RE.sub("", line).find(r"\begin{document}")
+        if column != -1:
+            return line_start + column, line_no
+        line_start += len(line)
+    return None
+
+
+def _insert_lines_before_document_body(text: str, lines: list[str]) -> tuple[str, dict[int, int]]:
+    location = _find_begin_document(text)
+    if not lines or location is None:
+        return text, _identity_line_map(text)
+
+    offset, begin_line_no = location
+    head, tail = text[:offset], text[offset:]
+    head_line_count = begin_line_no - 1
+    if head and not head.endswith("\n"):
+        head += "\n"
+        head_line_count += 1
+
+    generated = head + "\n".join(lines) + "\n" + tail
+    line_map = {line_no: line_no for line_no in range(1, head_line_count + 1)}
+    line_map.update(_offset_line_map(tail, head_line_count + len(lines) + 1, begin_line_no))
+    return generated, line_map
+
+
 def _normalize_full_document_with_line_map(expr: str) -> tuple[str, dict[int, int]]:
     latex_code = expr.strip()
+    package_lines = _required_package_lines(latex_code)
 
     if r"\documentclass" in latex_code:
-        return _normalize_first_documentclass_if_needed(latex_code), _identity_line_map(latex_code)
+        return _insert_lines_before_document_body(
+            _normalize_first_documentclass_if_needed(latex_code),
+            package_lines,
+        )
 
     if r"\begin{document}" in latex_code:
         opts = _documentclass_options_for_content(latex_code)
+        document, document_map = _insert_lines_before_document_body(latex_code, package_lines)
         return (
-            rf"\documentclass{opts}{{standalone}}" "\n" f"{latex_code}",
-            _offset_line_map(latex_code, 2),
+            rf"\documentclass{opts}{{standalone}}" "\n" f"{document}",
+            _offset_mapping(document_map, 1),
         )
 
     preamble_lines, body, body_start_line = _split_leading_preamble_lines_with_index(latex_code)
     body_wrapped, body_map = _maybe_wrap_raw_tikz_body_with_line_map(body, body_start_line)
     opts = _documentclass_options_for_content(latex_code)
 
-    preamble_block = ("\n".join(preamble_lines) + "\n") if preamble_lines else ""
+    preamble_block = "".join(f"{line}\n" for line in [*preamble_lines, *package_lines])
     generated = (
         rf"\documentclass{opts}{{standalone}}" "\n"
         f"{preamble_block}"
@@ -1027,7 +1061,7 @@ def _normalize_full_document_with_line_map(expr: str) -> tuple[str, dict[int, in
     line_map: dict[int, int] = {}
     if preamble_lines:
         line_map.update(_offset_line_map("\n".join(preamble_lines), 2, 1))
-    line_map.update(_offset_mapping(body_map, len(preamble_lines) + 2))
+    line_map.update(_offset_mapping(body_map, len(preamble_lines) + len(package_lines) + 2))
     return generated, line_map
 
 
@@ -1044,6 +1078,7 @@ def _build_inline_document_with_line_map(expr: str) -> tuple[str, dict[int, int]
         r"\usepackage{amsfonts}",
         r"\usepackage{xcolor}",
         r"\definecolor{customtext}{HTML}{FFFFFF}",
+        *_required_package_lines(expr),
         r"\begin{document}",
         r"\color{customtext}",
     ]
