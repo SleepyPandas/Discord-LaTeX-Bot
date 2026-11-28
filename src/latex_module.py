@@ -13,6 +13,7 @@ _UNKNOWN_COMPILE_ERROR = (
 
 MAX_LATEX_INPUT_CHARS = 4000
 MAX_RENDER_DPI = 300
+_TEXT_MAX_WIDTH = "12cm"
 
 _COMPILER_LOG_PREFIX = "Compilation failed with error logs:"
 _STRUCTURED_STANDALONE_ENV_RE = re.compile(
@@ -950,7 +951,10 @@ def _prepare_render_request(expr: str, dpi: int) -> RenderRequest:
             preflight_issue=preflight_issue,
         )
     inline_expr = remove_superfluous(render_expr)
-    latex_code, line_map = _build_inline_document_with_line_map(inline_expr)
+    latex_code, line_map = _build_inline_document_with_line_map(
+        inline_expr,
+        is_text=_is_text_with_inline_math(render_expr.strip()),
+    )
     return RenderRequest(
         source_expr=stripped,
         latex_code=latex_code,
@@ -1074,8 +1078,19 @@ def _normalize_full_document(expr: str) -> str:
     return _normalize_full_document_with_line_map(expr)[0]
 
 
-def _build_inline_document_with_line_map(expr: str) -> tuple[str, dict[int, int]]:
-    opts = "[varwidth,border=1mm]" if _TOP_LEVEL_DISPLAY_MATH_ENV_RE.search(expr) else "[border=1mm]"
+def _build_inline_document_with_line_map(
+    expr: str,
+    is_text: bool = False,
+) -> tuple[str, dict[int, int]]:
+    has_display_env = bool(_TOP_LEVEL_DISPLAY_MATH_ENV_RE.search(expr))
+    if is_text and not has_display_env:
+        opts = f"[border=1mm,varwidth={_TEXT_MAX_WIDTH}]"
+        # A colour change inside the varwidth box stops it shrinking to the
+        # text's natural width, so set the colour before the document starts.
+        document_start = [r"\color{customtext}", r"\begin{document}"]
+    else:
+        opts = "[varwidth,border=1mm]" if has_display_env else "[border=1mm]"
+        document_start = [r"\begin{document}", r"\color{customtext}"]
     header_lines = [
         rf"\documentclass{opts}{{standalone}}",
         r"\usepackage{amsmath}",
@@ -1084,8 +1099,7 @@ def _build_inline_document_with_line_map(expr: str) -> tuple[str, dict[int, int]
         r"\usepackage{xcolor}",
         r"\definecolor{customtext}{HTML}{FFFFFF}",
         *_required_package_lines(expr),
-        r"\begin{document}",
-        r"\color{customtext}",
+        *document_start,
     ]
     generated = "\n".join([*header_lines, expr, r"\end{document}"])
     return generated, _offset_line_map(expr, len(header_lines) + 1)
@@ -1678,6 +1692,8 @@ def _ensure_math_delimiters(expr: str) -> str:
         result = _wrap_display_math_batch(display_batch_blocks)
     elif _contains_explicit_display_math_blocks(stripped):
         result = _normalize_display_math_blocks(stripped)
+    elif _is_text_with_inline_math(stripped):
+        result = stripped
     elif _has_explicit_math_delimiters(stripped):
         result = stripped
     else:
@@ -1748,6 +1764,56 @@ def _has_explicit_math_delimiters(expr: str) -> bool:
     if expr.startswith("$") and expr.endswith("$"):
         return True
     return False
+
+
+_MATH_SEGMENT_DELIMITERS = (("$$", "$$"), (r"\(", r"\)"), (r"\[", r"\]"), ("$", "$"))
+_INLINE_MATH_OPENERS = ("$", r"\(")
+_MATH_ONLY_CHARS = "^_"
+
+
+def _math_segment_delimiters_at(expr: str, index: int) -> tuple[str, str] | None:
+    for opener, closer in _MATH_SEGMENT_DELIMITERS:
+        if expr.startswith(opener, index):
+            return opener, closer
+    return None
+
+
+def _is_text_with_inline_math(expr: str) -> bool:
+    """
+    True when expr is prose with inline `$...$` or `\\(...\\)` math, so it should
+    render in text mode instead of being wrapped in math mode.
+
+    Math delimiters nested inside braces (e.g. `\\text{if $x$}` in a formula) are
+    ignored, and `^` or `_` outside math means the input is really a formula.
+    """
+    has_inline_math = False
+    has_outside_text = False
+    closer: str | None = None
+    brace_depth = 0
+    i = 0
+    while i < len(expr):
+        if closer is None:
+            delimiters = _math_segment_delimiters_at(expr, i) if brace_depth == 0 else None
+            if delimiters:
+                opener, closer = delimiters
+                has_inline_math = has_inline_math or opener in _INLINE_MATH_OPENERS
+                i += len(opener)
+                continue
+            char = expr[i]
+            if brace_depth == 0 and char in _MATH_ONLY_CHARS:
+                return False
+            if char == "{":
+                brace_depth += 1
+            elif char == "}":
+                brace_depth -= 1
+            has_outside_text = has_outside_text or not char.isspace()
+        elif expr.startswith(closer, i):
+            i += len(closer)
+            closer = None
+            continue
+        i += 2 if expr[i] == "\\" else 1
+
+    return closer is None and has_inline_math and has_outside_text
 
 
 def remove_hazardous_latex(expr: str) -> str:

@@ -988,6 +988,17 @@ class LatexModuleTestCase(unittest.TestCase):
         self.assertEqual(latex_code.splitlines()[9], r"$\mathscr{F}$")
         self.assertPackageLinesBeforeDocument(latex_code, [r"\usepackage{mathrsfs}"])
 
+    def test_inline_text_template_adds_packages_and_shifts_body_line(self):
+        expr = r"Let $\mathscr{F}$ be a family."
+        latex_code, line_map = latex_module._build_inline_document_with_line_map(expr, is_text=True)
+
+        lines = latex_code.splitlines()
+        self.assertEqual(line_map, {10: 1})
+        self.assertEqual(lines[9], expr)
+        self.assertIn(r"\usepackage{mathrsfs}", lines[:6 + 1])
+        self.assertLess(lines.index(r"\color{customtext}"), lines.index(r"\begin{document}"))
+        self.assertIn("varwidth", lines[0])
+
     def test_inline_input_with_auto_package_maps_errors_to_user_lines(self):
         expr = "\\begin{align*}\n\\mathscr{F} &= 1 \\\\\n\\badcmd &= 2\n\\end{align*}"
         render_request = latex_module._prepare_render_request(expr, 300)
@@ -1098,6 +1109,134 @@ class LatexModuleTestCase(unittest.TestCase):
 
         self.assertEqual(len(latex_code.splitlines()), 4)
         self.assertEqual(line_map, {1: 1, 2: 2, 3: 3, 4: 4})
+
+    def test_remove_superfluous_keeps_text_with_inline_math_in_text_mode(self):
+        expr = (
+            r"Firma $\text{F}$ zatrudnia $160$ osób. Rozkład płac brutto "
+            r"pracowników tej firmy przedstawia poniższy diagram."
+        )
+
+        self.assertEqual(latex_module.remove_superfluous(expr), expr)
+
+    def test_remove_superfluous_still_normalizes_display_blocks_in_mixed_text(self):
+        result = latex_module.remove_superfluous(r"Since $x > 0$, we get \[x^2 > 0\] as required.")
+
+        self.assertEqual(result, r"Since $x > 0$, we get $\displaystyle x^2 > 0$ as required.")
+
+    def test_prepare_render_request_keeps_mixed_text_out_of_math_mode(self):
+        expr = r"Firma $\text{F}$ zatrudnia $160$ osób."
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertIsNone(render_request.preflight_issue)
+        self.assertEqual(render_request.input_kind, "inline")
+        self.assertNotIn(r"\displaystyle", render_request.latex_code)
+        self.assertEqual(render_request.latex_code.splitlines()[8], expr)
+
+    def test_build_inline_document_uses_varwidth_template_for_text(self):
+        expr = "Let $x = 1$.\n\nThen $x^2 = 1$."
+        latex_code, line_map = latex_module._build_inline_document_with_line_map(expr, is_text=True)
+        lines = latex_code.splitlines()
+
+        self.assertEqual(lines[0], r"\documentclass[border=1mm,varwidth=12cm]{standalone}")
+        self.assertEqual(lines[6], r"\color{customtext}")
+        self.assertEqual(lines[7], r"\begin{document}")
+        self.assertEqual(lines[8:11], expr.splitlines())
+        self.assertEqual(line_map, {9: 1, 10: 2, 11: 3})
+
+    def test_build_inline_document_keeps_math_template_by_default(self):
+        latex_code, line_map = latex_module._build_inline_document_with_line_map(r"$\displaystyle x$")
+        lines = latex_code.splitlines()
+
+        self.assertEqual(lines[0], r"\documentclass[border=1mm]{standalone}")
+        self.assertEqual(lines[6], r"\begin{document}")
+        self.assertEqual(lines[7], r"\color{customtext}")
+        self.assertEqual(line_map, {9: 1})
+
+    def test_build_inline_document_keeps_display_env_template_for_text(self):
+        expr = "We solve for $x$:\n\\begin{align*}\nx &= 2\n\\end{align*}"
+        latex_code, _line_map = latex_module._build_inline_document_with_line_map(expr, is_text=True)
+
+        self.assertEqual(latex_code, latex_module._build_inline_document(expr))
+        self.assertTrue(latex_code.startswith(r"\documentclass[varwidth,border=1mm]{standalone}"))
+
+    def test_prepare_render_request_uses_varwidth_template_for_mixed_text(self):
+        render_request = latex_module._prepare_render_request(r"$A_{\text{x}}$ = $250 \text{ J}$", 300)
+
+        self.assertIn(r"\documentclass[border=1mm,varwidth=12cm]{standalone}", render_request.latex_code)
+        self.assertTrue(render_request.transparent)
+
+    def test_prepare_render_request_keeps_pure_math_output_unchanged(self):
+        cases = {
+            r"\frac{1}{2}": r"$\displaystyle \frac{1}{2}$",
+            r"$x^2$": r"$x^2$",
+            r"Text before \[x\] and after": r"Text before $\displaystyle x$ and after",
+        }
+
+        for expr, expected_body in cases.items():
+            with self.subTest(expr=expr):
+                render_request = latex_module._prepare_render_request(expr, 300)
+                self.assertEqual(
+                    render_request.latex_code,
+                    latex_module._build_inline_document(expected_body),
+                )
+                self.assertTrue(
+                    render_request.latex_code.startswith(r"\documentclass[border=1mm]{standalone}")
+                )
+
+    def test_is_text_with_inline_math_rejects_pure_math(self):
+        cases = (
+            r"\frac{1}{2}",
+            r"$x^2$",
+            r"\(x^2\)",
+            r"$$\frac{1}{2}$$",
+            r"\[\frac{1}{2}\]",
+            r"$a$ $b$",
+            "",
+        )
+
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertFalse(latex_module._is_text_with_inline_math(expr))
+
+    def test_is_text_with_inline_math_detects_mixed_text(self):
+        cases = (
+            r"Firma $\text{F}$ zatrudnia $160$ osób.",
+            r"$A_{\text{x}}$ = $250 \text{ J}$",
+            r"The area is \(\pi r^2\) square units.",
+            r"Let $x = 1$." "\n\n" r"Then $x^2 = 1$.",
+            r"Price \$5 and $x$ apples",
+            r"Solve $x$ and then \[x^2 = 4\]",
+        )
+
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertTrue(latex_module._is_text_with_inline_math(expr))
+
+    def test_is_text_with_inline_math_ignores_escaped_dollars(self):
+        self.assertFalse(latex_module._is_text_with_inline_math(r"It costs \$5 and \$10"))
+        self.assertTrue(latex_module._is_text_with_inline_math(r"a\\ $x$ b"))
+
+    def test_is_text_with_inline_math_requires_inline_math_segment(self):
+        self.assertFalse(latex_module._is_text_with_inline_math(r"Text before \[x\] and after"))
+        self.assertFalse(latex_module._is_text_with_inline_math(r"Text before $$x$$ and after"))
+
+    def test_is_text_with_inline_math_rejects_unbalanced_dollars(self):
+        self.assertFalse(latex_module._is_text_with_inline_math(r"Firma $\text{F} zatrudnia"))
+
+    def test_is_text_with_inline_math_ignores_math_nested_in_braces(self):
+        self.assertFalse(
+            latex_module._is_text_with_inline_math(r"\frac{a}{b} \text{ where $b \neq 0$}")
+        )
+        self.assertFalse(
+            latex_module._is_text_with_inline_math(
+                r"\begin{aligned} a &= b \text{ if $c$} \end{aligned}"
+            )
+        )
+
+    def test_is_text_with_inline_math_treats_scripts_outside_math_as_formula(self):
+        self.assertFalse(latex_module._is_text_with_inline_math(r"x^2 + $y$"))
+        self.assertFalse(latex_module._is_text_with_inline_math(r"a_1 = $\text{m}$"))
+        self.assertTrue(latex_module._is_text_with_inline_math(r"file\_name has $n$ rows"))
 
     def test_normalize_full_document_adds_standalone_class_when_missing(self):
         result = latex_module._normalize_full_document(r"\begin{document}x\end{document}")
