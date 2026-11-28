@@ -708,6 +708,16 @@ class LatexModuleTestCase(unittest.TestCase):
             ),
         )
 
+    def test_preflight_accepts_environments_whose_package_is_auto_added(self):
+        cases = (
+            "\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}",
+            r"\begin{tikzpicture}\begin{axis}\addplot {x};\end{axis}\end{tikzpicture}",
+            r"\begin{circuitikz}\draw (0,0) to[R] (2,0);\end{circuitikz}",
+        )
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertIsNone(latex_module._run_preflight_checks(expr))
+
     def test_preflight_ignores_commented_unsupported_feature(self):
         issue = latex_module._run_preflight_checks("% \\usepackage{minted}")
 
@@ -863,6 +873,242 @@ class LatexModuleTestCase(unittest.TestCase):
         result = latex_module.remove_superfluous(r"latex \alpha + \beta")
 
         self.assertEqual(result, r"$\displaystyle latex \alpha + \beta$")
+
+    def test_required_package_lines_for_known_environments(self):
+        cases = (
+            ("\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}", [r"\usepackage{tikz-cd}"]),
+            (
+                r"\begin{tikzpicture}\begin{axis}\addplot {x};\end{axis}\end{tikzpicture}",
+                [r"\usepackage{pgfplots}", r"\pgfplotsset{compat=1.18}"],
+            ),
+            (
+                r"\begin{tikzpicture}\begin{loglogaxis}\addplot {x};\end{loglogaxis}\end{tikzpicture}",
+                [r"\usepackage{pgfplots}", r"\pgfplotsset{compat=1.18}"],
+            ),
+            (r"\begin{circuitikz}\draw (0,0) to[R] (2,0);\end{circuitikz}", [r"\usepackage{circuitikz}"]),
+        )
+        for expr, expected in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(latex_module._required_package_lines(expr), expected)
+
+    def test_required_package_lines_for_known_commands(self):
+        cases = (
+            (r"\mathscr{F}", [r"\usepackage{mathrsfs}"]),
+            (r"\cancel{x} + \cancelto{0}{y} + \bcancel{z}", [r"\usepackage{cancel}"]),
+            (r"\bm{x}", [r"\usepackage{bm}"]),
+            (r"f \coloneqq g", [r"\usepackage{mathtools}"]),
+            (r"\bm{v} = \mathscr{L}", [r"\usepackage{bm}", r"\usepackage{mathrsfs}"]),
+        )
+        for expr, expected in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(latex_module._required_package_lines(expr), expected)
+
+    def test_required_package_lines_ignores_lookalike_tokens(self):
+        cases = (
+            r"\frac{1}{2}",
+            r"a \bmod b",
+            r"a \\bm",
+            r"\mathscrx",
+            "% \\begin{tikzcd}\nx",
+            r"\end{axis}",
+        )
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(latex_module._required_package_lines(expr), [])
+
+    def test_required_package_lines_skips_packages_the_user_imports(self):
+        cases = (
+            "\\usepackage{tikz-cd}\n\\begin{tikzcd}A\\end{tikzcd}",
+            "\\usepackage{amsmath, tikz-cd}\n\\begin{tikzcd}A\\end{tikzcd}",
+            "\\usepackage[compat=1.17]{pgfplots}\n\\begin{tikzpicture}\\begin{axis}\\end{axis}\\end{tikzpicture}",
+            "\\RequirePackage{mathrsfs}\n\\mathscr{F}",
+        )
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(latex_module._required_package_lines(expr), [])
+
+    def test_required_package_lines_still_adds_package_when_import_is_commented_out(self):
+        expr = "% \\usepackage{tikz-cd}\n\\begin{tikzcd}A\\end{tikzcd}"
+
+        self.assertEqual(latex_module._required_package_lines(expr), [r"\usepackage{tikz-cd}"])
+
+    def test_required_package_lines_skips_commands_the_user_defines(self):
+        cases = (
+            r"\newcommand{\bm}[1]{\boldsymbol{#1}} \bm{x}",
+            r"\renewcommand\cancel[1]{#1} \cancel{x}",
+            r"\def\mathscr{\mathcal} \mathscr{F}",
+            r"\DeclareMathOperator{\coloneqq}{:=} a \coloneqq b",
+        )
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(latex_module._required_package_lines(expr), [])
+
+    def _generated_line_containing(self, latex_code: str, marker: str) -> int:
+        matches = [
+            line_no
+            for line_no, line in enumerate(latex_code.splitlines(), start=1)
+            if marker in line
+        ]
+        self.assertEqual(len(matches), 1, f"expected one generated line containing {marker!r}")
+        return matches[0]
+
+    def assertMarkerMapsToUserLine(self, render_request, marker: str, user_line_no: int) -> None:
+        generated_line_no = self._generated_line_containing(render_request.latex_code, marker)
+        self.assertEqual(render_request.generated_to_user_line.get(generated_line_no), user_line_no)
+
+    def assertCompileErrorReportedOnUserLine(self, expr: str, marker: str, user_line_no: int) -> None:
+        render_request = latex_module._prepare_render_request(expr, 300)
+        generated_line_no = self._generated_line_containing(render_request.latex_code, marker)
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "[main.log]\n"
+            f"main.tex:{generated_line_no}: Missing number, treated as zero.\n"
+            f"l.{generated_line_no} {marker}"
+        )
+
+        result = latex_module.find_latex_error(compiler_log, render_request=render_request)
+
+        self.assertIn(f"LaTeX syntax error (line {user_line_no}): Missing number, treated as zero.", result)
+
+    def assertPackageLinesBeforeDocument(self, latex_code: str, package_lines: list[str]) -> None:
+        begin_document_line = self._generated_line_containing(latex_code, r"\begin{document}")
+        for package_line in package_lines:
+            self.assertLess(self._generated_line_containing(latex_code, package_line), begin_document_line)
+
+    def test_inline_template_keeps_body_on_line_9_without_auto_packages(self):
+        latex_code, line_map = latex_module._build_inline_document_with_line_map(r"$\frac{1}{2}$")
+
+        self.assertEqual(line_map, {9: 1})
+        self.assertEqual(latex_code.splitlines()[8], r"$\frac{1}{2}$")
+
+    def test_inline_template_adds_packages_and_shifts_body_line(self):
+        latex_code, line_map = latex_module._build_inline_document_with_line_map(r"$\mathscr{F}$")
+
+        self.assertEqual(line_map, {10: 1})
+        self.assertEqual(latex_code.splitlines()[9], r"$\mathscr{F}$")
+        self.assertPackageLinesBeforeDocument(latex_code, [r"\usepackage{mathrsfs}"])
+
+    def test_inline_text_template_adds_packages_and_shifts_body_line(self):
+        expr = r"Let $\mathscr{F}$ be a family."
+        latex_code, line_map = latex_module._build_inline_document_with_line_map(expr, is_text=True)
+
+        lines = latex_code.splitlines()
+        self.assertEqual(line_map, {10: 1})
+        self.assertEqual(lines[9], expr)
+        self.assertIn(r"\usepackage{mathrsfs}", lines[:6 + 1])
+        self.assertLess(lines.index(r"\color{customtext}"), lines.index(r"\begin{document}"))
+        self.assertIn("varwidth", lines[0])
+
+    def test_inline_input_with_auto_package_maps_errors_to_user_lines(self):
+        expr = "\\begin{align*}\n\\mathscr{F} &= 1 \\\\\n\\badcmd &= 2\n\\end{align*}"
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertEqual(render_request.input_kind, "inline")
+        self.assertIn(r"\usepackage{mathrsfs}", render_request.latex_code)
+        self.assertMarkerMapsToUserLine(render_request, r"\mathscr{F}", 2)
+        self.assertMarkerMapsToUserLine(render_request, r"\badcmd", 3)
+        self.assertCompileErrorReportedOnUserLine(expr, r"\badcmd", 3)
+
+    def test_fragment_with_auto_package_maps_errors_to_user_lines(self):
+        expr = "\\usepackage{amsmath}\n\\begin{tikzcd}\nA \\arrow[r] & B \\badcmd\n\\end{tikzcd}"
+        render_request = latex_module._prepare_render_request(expr, 300)
+        latex_code = render_request.latex_code
+
+        self.assertEqual(render_request.input_kind, "structured")
+        self.assertPackageLinesBeforeDocument(latex_code, [r"\usepackage{tikz-cd}"])
+        self.assertLess(
+            self._generated_line_containing(latex_code, r"\usepackage{amsmath}"),
+            self._generated_line_containing(latex_code, r"\usepackage{tikz-cd}"),
+        )
+        self.assertMarkerMapsToUserLine(render_request, r"\usepackage{amsmath}", 1)
+        self.assertMarkerMapsToUserLine(render_request, r"\begin{tikzcd}", 2)
+        self.assertMarkerMapsToUserLine(render_request, r"\badcmd", 3)
+        self.assertCompileErrorReportedOnUserLine(expr, r"\badcmd", 3)
+
+    def test_fragment_auto_package_lines_are_not_mapped_to_user_lines(self):
+        expr = r"\begin{tikzpicture}\begin{axis}\addplot {x};\end{axis}\end{tikzpicture}"
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        for package_line in (r"\usepackage{pgfplots}", r"\pgfplotsset{compat=1.18}"):
+            generated_line_no = self._generated_line_containing(render_request.latex_code, package_line)
+            self.assertNotIn(generated_line_no, render_request.generated_to_user_line)
+        self.assertMarkerMapsToUserLine(render_request, r"\begin{axis}", 1)
+
+    def test_document_without_class_with_auto_package_maps_errors_to_user_lines(self):
+        expr = (
+            "\\usepackage{amsmath}\n"
+            "\\begin{document}\n"
+            "\\begin{tikzcd}\n"
+            "A \\badcmd\n"
+            "\\end{tikzcd}\n"
+            "\\end{document}"
+        )
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertPackageLinesBeforeDocument(render_request.latex_code, [r"\usepackage{tikz-cd}"])
+        self.assertMarkerMapsToUserLine(render_request, r"\usepackage{amsmath}", 1)
+        self.assertMarkerMapsToUserLine(render_request, r"\begin{document}", 2)
+        self.assertMarkerMapsToUserLine(render_request, r"\badcmd", 4)
+        self.assertCompileErrorReportedOnUserLine(expr, r"\badcmd", 4)
+
+    def test_full_document_loads_auto_packages_after_user_preamble(self):
+        expr = (
+            "\\documentclass{article}\n"
+            "\\usepackage[fleqn]{amsmath}\n"
+            "\\begin{document}\n"
+            "$a \\coloneqq b \\badcmd$\n"
+            "\\end{document}"
+        )
+        render_request = latex_module._prepare_render_request(expr, 300)
+        latex_code = render_request.latex_code
+
+        self.assertPackageLinesBeforeDocument(latex_code, [r"\usepackage{mathtools}"])
+        self.assertLess(
+            self._generated_line_containing(latex_code, r"\usepackage[fleqn]{amsmath}"),
+            self._generated_line_containing(latex_code, r"\usepackage{mathtools}"),
+        )
+        self.assertMarkerMapsToUserLine(render_request, r"\documentclass", 1)
+        self.assertMarkerMapsToUserLine(render_request, r"\begin{document}", 3)
+        self.assertMarkerMapsToUserLine(render_request, r"\badcmd", 4)
+        self.assertCompileErrorReportedOnUserLine(expr, r"\badcmd", 4)
+
+    def test_full_document_on_one_line_splits_around_auto_packages(self):
+        expr = r"\documentclass{article}\begin{document}$\mathscr{F}$\end{document}"
+        latex_code, line_map = latex_module._normalize_full_document_with_line_map(expr)
+
+        self.assertEqual(
+            latex_code.splitlines(),
+            [
+                r"\documentclass[varwidth,border=1mm]{standalone}",
+                r"\usepackage{mathrsfs}",
+                r"\begin{document}$\mathscr{F}$\end{document}",
+            ],
+        )
+        self.assertEqual(line_map, {1: 1, 3: 1})
+
+    def test_full_document_skips_commented_begin_document(self):
+        expr = (
+            "\\documentclass{article}\n"
+            "% \\begin{document} comes later\n"
+            "\\begin{document}\n"
+            "$\\mathscr{F}$\n"
+            "\\end{document}"
+        )
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertEqual(
+            self._generated_line_containing(render_request.latex_code, r"\usepackage{mathrsfs}"),
+            3,
+        )
+        self.assertMarkerMapsToUserLine(render_request, "comes later", 2)
+        self.assertMarkerMapsToUserLine(render_request, r"\mathscr{F}", 4)
+
+    def test_full_document_without_auto_packages_keeps_identity_line_map(self):
+        expr = "\\documentclass{article}\n\\begin{document}\nx\n\\end{document}"
+        latex_code, line_map = latex_module._normalize_full_document_with_line_map(expr)
+
+        self.assertEqual(len(latex_code.splitlines()), 4)
+        self.assertEqual(line_map, {1: 1, 2: 2, 3: 3, 4: 4})
 
     def test_remove_superfluous_keeps_text_with_inline_math_in_text_mode(self):
         expr = (
@@ -1028,6 +1274,13 @@ class LatexModuleTestCase(unittest.TestCase):
         result = latex_module._normalize_full_document(src)
 
         self.assertIn(r"\documentclass[tikz,border=10pt]{standalone}", result)
+
+    def test_normalize_full_document_uses_plain_border_for_circuitikz(self):
+        expr = r"\begin{circuitikz}\draw (0,0) to[R=$R_1$] (2,0);\end{circuitikz}"
+        result = latex_module._normalize_full_document(expr)
+
+        self.assertTrue(result.startswith(r"\documentclass[border=6pt]{standalone}"))
+        self.assertIn(r"\usepackage{circuitikz}", result)
 
     def test_text_to_latex_returns_fallback_on_unknown_compile_failure(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1206,6 +1459,25 @@ class LatexModuleTestCase(unittest.TestCase):
         self.assertIn(r"\draw (0,0) -- (1,1);", tex)
         self.assertNotIn(r"$\displaystyle", tex)
         self.assertFalse(compile_kwargs.get("transparent", True))
+
+    def test_text_to_latex_compiles_tikzcd_without_import_by_adding_package(self):
+        png_payload = PNG_SIGNATURE + b"tikzcd-auto-package"
+        expr = "\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "tikzcd_auto_package")
+            with patch.object(latex_module, "InlineDviPngRenderer") as mock_dvipng_renderer, patch.object(
+                latex_module,
+                "Latex2PNG",
+            ) as mock_latex2png:
+                mock_latex2png.return_value.compile.return_value = png_payload
+
+                result = latex_module.text_to_latex(expr, output_base, dpi=300)
+
+        self.assertEqual(result, True)
+        mock_dvipng_renderer.assert_not_called()
+        compile_args, _compile_kwargs = mock_latex2png.return_value.compile.call_args
+        self.assertIn(r"\usepackage{tikz-cd}", compile_args[0])
 
     def test_text_to_latex_routes_raw_draw_fragment_through_pdf_renderer(self):
         png_payload = PNG_SIGNATURE + b"raw-draw"

@@ -1,4 +1,5 @@
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -114,10 +115,6 @@ class LatexFriendlyRegressionTestCase(unittest.TestCase):
                 ("LaTeX command error (line 1):", r"`\foo` is undefined."),
             ),
             (
-                "\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}",
-                ("LaTeX environment error (line 1):", r"`tikzcd` requires `\usepackage{tikz-cd}` in the preamble."),
-            ),
-            (
                 "\\usepackage{minted}\n\\begin{document}x\\end{document}",
                 ("Unsupported LaTeX feature (line 1):", "package `minted` requires shell escape"),
             ),
@@ -143,6 +140,7 @@ class LatexFriendlyRegressionTestCase(unittest.TestCase):
             r"\begin{bmatrix}1 & 2\\3 & 4\end{bmatrix}",
             r"\begin{align*} 1 &= 1 \\ \implies 1 &= (1 + 1) - 1 \end{align*}",
             r"\begin{gather*} x = 1 \end{gather*}",
+            "\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}",
         )
 
         for expr in cases:
@@ -152,6 +150,88 @@ class LatexFriendlyRegressionTestCase(unittest.TestCase):
                     result = latex_module.text_to_latex(expr, output_base)
 
                 self.assertIs(result, True)
+
+    def test_inputs_missing_known_packages_render(self):
+        cases = (
+            "\\begin{tikzcd}\nA \\arrow[r, \"f\"] \\arrow[d] & B \\arrow[d] \\\\\nC \\arrow[r] & D\n\\end{tikzcd}",
+            (
+                "\\begin{tikzpicture}\n"
+                "\\begin{axis}[xlabel=$x$, ylabel=$y$]\n"
+                "\\addplot[domain=-2:2] {x^2};\n"
+                "\\end{axis}\n"
+                "\\end{tikzpicture}"
+            ),
+            r"\begin{circuitikz}\draw (0,0) to[R=$R_1$] (2,0);\end{circuitikz}",
+            r"\mathscr{F}",
+            r"\cancel{x} + \cancelto{0}{y}",
+            r"\bm{v} \cdot \bm{w}",
+            r"f \coloneqq g",
+            (
+                "\\documentclass{article}\n"
+                "\\usepackage[fleqn]{amsmath}\n"
+                "\\begin{document}\n"
+                "$a \\coloneqq b$\n"
+                "\\end{document}"
+            ),
+        )
+
+        for expr in cases:
+            with self.subTest(expr=expr):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    output_base = str(Path(temp_dir) / "auto_package")
+                    result = latex_module.text_to_latex(expr, output_base)
+
+                self.assertIs(result, True)
+
+    def test_circuitikz_renders_tightly_cropped(self):
+        expr = r"\begin{circuitikz}\draw (0,0) to[R=$R_1$] (2,0) to[C] (4,0);\end{circuitikz}"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "circuitikz_crop")
+            result = latex_module.text_to_latex(expr, output_base, dpi=300)
+            self.assertIs(result, True)
+            png_bytes = Path(output_base + ".png").read_bytes()
+
+        self.assertTrue(png_bytes.startswith(b"\x89PNG"))
+        width, height = struct.unpack(">II", png_bytes[16:24])
+        self.assertLess(width, 1000)
+        self.assertLess(height, 1000)
+
+    def test_auto_added_command_packages_render_on_dvipng_fast_path(self):
+        if not (shutil.which("latex") and shutil.which("dvipng")):
+            self.skipTest("latex or dvipng is unavailable")
+
+        for expr in (r"\mathscr{F}", r"\cancel{x}", r"\bm{x}", r"a \coloneqq b"):
+            with self.subTest(expr=expr):
+                render_request = latex_module._prepare_render_request(expr, 300)
+                self.assertTrue(latex_module._is_dvipng_fast_path_eligible(render_request.source_expr))
+
+                png_bytes = latex_module.InlineDviPngRenderer().compile(
+                    render_request.latex_code,
+                    transparent=True,
+                    dpi=300,
+                )
+
+                self.assertTrue(png_bytes.startswith(b"\x89PNG"))
+
+    def test_errors_after_auto_added_packages_point_at_user_lines(self):
+        cases = (
+            (
+                "\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}\n\\vspace{abc}",
+                "LaTeX syntax error (line 4):",
+            ),
+            (
+                "\\begin{document}\n\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}\n\\vspace{abc}\n\\end{document}",
+                "LaTeX syntax error (line 5):",
+            ),
+            (
+                "\\documentclass{article}\n\\begin{document}\n$\\mathscr{F}$\n\\vspace{abc}\n\\end{document}",
+                "LaTeX syntax error (line 4):",
+            ),
+        )
+
+        for expr, expected_prefix in cases:
+            with self.subTest(expr=expr):
+                self.assertFriendlyFailure(expr, (expected_prefix, "Missing number, treated as zero."))
 
     def test_text_with_inline_math_renders_with_dvipng(self):
         for expr in _TEXT_WITH_INLINE_MATH_CASES:
