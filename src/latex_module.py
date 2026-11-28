@@ -13,11 +13,13 @@ _UNKNOWN_COMPILE_ERROR = (
 
 MAX_LATEX_INPUT_CHARS = 4000
 MAX_RENDER_DPI = 450
+_TEXT_MAX_WIDTH = "12cm"
 
 _COMPILER_LOG_PREFIX = "Compilation failed with error logs:"
 _STRUCTURED_STANDALONE_ENV_RE = re.compile(
     r"\\begin\{(?:tikzpicture|tikzcd|circuitikz|pgfpicture|axis)\}"
 )
+_CIRCUITIKZ_ENV_RE = re.compile(r"\\begin\{circuitikz\}")
 _TOP_LEVEL_DISPLAY_MATH_ENV_RE = re.compile(
     r"\\begin\{(?:align\*?|gather\*?|multline\*?|flalign\*?|alignat\*?|equation\*?|displaymath|eqnarray\*?)\b"
 )
@@ -78,11 +80,28 @@ _SHELL_ESCAPE_PATTERNS = (
         "the `pythontex` feature requires external code execution, which this renderer disables.",
     ),
 )
-_ENVIRONMENT_PACKAGE_HINTS = {
+_ENVIRONMENT_PACKAGES = {
     "tikzcd": "tikz-cd",
     "circuitikz": "circuitikz",
     "axis": "pgfplots",
+    "semilogxaxis": "pgfplots",
+    "semilogyaxis": "pgfplots",
+    "loglogaxis": "pgfplots",
 }
+_COMMAND_PACKAGES = {
+    r"\mathscr": "mathrsfs",
+    r"\cancel": "cancel",
+    r"\bcancel": "cancel",
+    r"\xcancel": "cancel",
+    r"\cancelto": "cancel",
+    r"\bm": "bm",
+    r"\coloneqq": "mathtools",
+    r"\eqqcolon": "mathtools",
+}
+_PACKAGE_SETUP_LINES = {
+    "pgfplots": (r"\pgfplotsset{compat=1.18}",),
+}
+_COMMAND_REFERENCE_RE = re.compile(r"\\(?:([A-Za-z@]+)|.)")
 _COMMAND_CLOSE_HINTS = {
     r"\frac": r"Missing `}` to finish `\frac{...}{...}`.",
     r"\sqrt": r"Missing `}` to finish `\sqrt{...}`.",
@@ -448,6 +467,46 @@ def _parse_imported_packages(expr: str) -> set[str]:
     return packages
 
 
+def _user_defines_command(expr: str, command: str) -> bool:
+    name = re.escape(command)
+    return bool(
+        re.search(
+            rf"\\(?:(?:re)?newcommand|providecommand|DeclareRobustCommand|DeclareMathOperator)\*?"
+            rf"\s*\{{?\s*{name}(?![A-Za-z@])",
+            expr,
+        )
+        or re.search(rf"\\(?:[gex]?def|let)\s*{name}(?![A-Za-z@])", expr)
+    )
+
+
+def _required_package_lines(expr: str) -> list[str]:
+    """Return preamble lines for known packages the input uses but does not import."""
+    code = _strip_comments_preserving_lines(expr)
+    required_packages: list[str] = []
+    for match in _ENVIRONMENT_TOKEN_RE.finditer(code):
+        if match.group(1) != "begin":
+            continue
+        package = _ENVIRONMENT_PACKAGES.get(match.group(2).strip())
+        if package:
+            required_packages.append(package)
+    for match in _COMMAND_REFERENCE_RE.finditer(code):
+        if not match.group(1):
+            continue
+        command = "\\" + match.group(1)
+        package = _COMMAND_PACKAGES.get(command)
+        if package and not _user_defines_command(code, command):
+            required_packages.append(package)
+
+    imported_packages = _parse_imported_packages(code)
+    lines: list[str] = []
+    for package in dict.fromkeys(required_packages):
+        if package in imported_packages:
+            continue
+        lines.append(rf"\usepackage{{{package}}}")
+        lines.extend(_PACKAGE_SETUP_LINES.get(package, ()))
+    return lines
+
+
 def _detect_unsupported_feature(expr: str) -> PreflightIssue | None:
     for pattern, message in _SHELL_ESCAPE_PATTERNS:
         match = pattern.search(expr)
@@ -636,20 +695,6 @@ def _detect_brace_issue(expr: str) -> PreflightIssue | None:
     )
 
 
-def _detect_missing_environment_package(expr: str) -> PreflightIssue | None:
-    imported_packages = _parse_imported_packages(expr)
-    for match in re.finditer(r"\\begin\{([^}]+)\}", expr):
-        env_name = match.group(1).strip()
-        required_package = _ENVIRONMENT_PACKAGE_HINTS.get(env_name.lower())
-        if required_package and required_package.lower() not in imported_packages:
-            return PreflightIssue(
-                category="LaTeX environment error",
-                message=f"`{env_name}` requires `\\usepackage{{{required_package}}}` in the preamble.",
-                line_no=_line_number_at_offset(expr, match.start()),
-            )
-    return None
-
-
 def _run_preflight_checks(expr: str) -> PreflightIssue | None:
     checked_expr = _strip_comments_preserving_lines(expr)
     for detector in (
@@ -658,7 +703,6 @@ def _run_preflight_checks(expr: str) -> PreflightIssue | None:
         _detect_math_delimiter_issue,
         _detect_left_right_issue,
         _detect_brace_issue,
-        _detect_missing_environment_package,
     ):
         issue = detector(checked_expr)
         if issue:
@@ -794,6 +838,11 @@ def _content_suggests_tikz(latex_code: str) -> bool:
 
 
 def _documentclass_options_for_content(latex_code: str) -> str:
+    # `standalone`'s `tikz` option enables `multi=tikzpicture`, leaving
+    # `circuitikz` environments uncropped on a full page; `circuitikz` loads
+    # `tikz` itself, so plain `[border=6pt]` crops tightly.
+    if _CIRCUITIKZ_ENV_RE.search(_strip_comments_preserving_lines(latex_code)):
+        return "[border=6pt]"
     return "[tikz,border=6pt]" if _content_suggests_tikz(latex_code) else "[varwidth,border=1mm]"
 
 
@@ -902,7 +951,10 @@ def _prepare_render_request(expr: str, dpi: int) -> RenderRequest:
             preflight_issue=preflight_issue,
         )
     inline_expr = remove_superfluous(render_expr)
-    latex_code, line_map = _build_inline_document_with_line_map(inline_expr)
+    latex_code, line_map = _build_inline_document_with_line_map(
+        inline_expr,
+        is_text=_is_text_with_inline_math(render_expr.strip()),
+    )
     return RenderRequest(
         source_expr=stripped,
         latex_code=latex_code,
@@ -956,24 +1008,58 @@ def _maybe_wrap_raw_tikz_body_with_line_map(
     return body, body_map
 
 
+def _find_begin_document(text: str) -> tuple[int, int] | None:
+    """Return (offset, line number) of the first uncommented `\\begin{document}`."""
+    line_start = 0
+    for line_no, line in enumerate(text.splitlines(keepends=True), start=1):
+        column = _COMMENT_RE.sub("", line).find(r"\begin{document}")
+        if column != -1:
+            return line_start + column, line_no
+        line_start += len(line)
+    return None
+
+
+def _insert_lines_before_document_body(text: str, lines: list[str]) -> tuple[str, dict[int, int]]:
+    location = _find_begin_document(text)
+    if not lines or location is None:
+        return text, _identity_line_map(text)
+
+    offset, begin_line_no = location
+    head, tail = text[:offset], text[offset:]
+    head_line_count = begin_line_no - 1
+    if head and not head.endswith("\n"):
+        head += "\n"
+        head_line_count += 1
+
+    generated = head + "\n".join(lines) + "\n" + tail
+    line_map = {line_no: line_no for line_no in range(1, head_line_count + 1)}
+    line_map.update(_offset_line_map(tail, head_line_count + len(lines) + 1, begin_line_no))
+    return generated, line_map
+
+
 def _normalize_full_document_with_line_map(expr: str) -> tuple[str, dict[int, int]]:
     latex_code = expr.strip()
+    package_lines = _required_package_lines(latex_code)
 
     if r"\documentclass" in latex_code:
-        return _normalize_first_documentclass_if_needed(latex_code), _identity_line_map(latex_code)
+        return _insert_lines_before_document_body(
+            _normalize_first_documentclass_if_needed(latex_code),
+            package_lines,
+        )
 
     if r"\begin{document}" in latex_code:
         opts = _documentclass_options_for_content(latex_code)
+        document, document_map = _insert_lines_before_document_body(latex_code, package_lines)
         return (
-            rf"\documentclass{opts}{{standalone}}" "\n" f"{latex_code}",
-            _offset_line_map(latex_code, 2),
+            rf"\documentclass{opts}{{standalone}}" "\n" f"{document}",
+            _offset_mapping(document_map, 1),
         )
 
     preamble_lines, body, body_start_line = _split_leading_preamble_lines_with_index(latex_code)
     body_wrapped, body_map = _maybe_wrap_raw_tikz_body_with_line_map(body, body_start_line)
     opts = _documentclass_options_for_content(latex_code)
 
-    preamble_block = ("\n".join(preamble_lines) + "\n") if preamble_lines else ""
+    preamble_block = "".join(f"{line}\n" for line in [*preamble_lines, *package_lines])
     generated = (
         rf"\documentclass{opts}{{standalone}}" "\n"
         f"{preamble_block}"
@@ -984,7 +1070,7 @@ def _normalize_full_document_with_line_map(expr: str) -> tuple[str, dict[int, in
     line_map: dict[int, int] = {}
     if preamble_lines:
         line_map.update(_offset_line_map("\n".join(preamble_lines), 2, 1))
-    line_map.update(_offset_mapping(body_map, len(preamble_lines) + 2))
+    line_map.update(_offset_mapping(body_map, len(preamble_lines) + len(package_lines) + 2))
     return generated, line_map
 
 
@@ -992,21 +1078,31 @@ def _normalize_full_document(expr: str) -> str:
     return _normalize_full_document_with_line_map(expr)[0]
 
 
-def _build_inline_document_with_line_map(expr: str) -> tuple[str, dict[int, int]]:
-    opts = "[varwidth,border=1mm]" if _TOP_LEVEL_DISPLAY_MATH_ENV_RE.search(expr) else "[border=1mm]"
-    generated = (
-        rf"\documentclass{opts}{{standalone}}" "\n"
-        r"\usepackage{amsmath}" "\n"
-        r"\usepackage{amssymb}" "\n"
-        r"\usepackage{amsfonts}" "\n"
-        r"\usepackage{xcolor}" "\n"
-        r"\definecolor{customtext}{HTML}{FFFFFF}" "\n"
-        r"\begin{document}" "\n"
-        r"\color{customtext}" "\n"
-        f"{expr}\n"
-        r"\end{document}"
-    )
-    return generated, _offset_line_map(expr, 9)
+def _build_inline_document_with_line_map(
+    expr: str,
+    is_text: bool = False,
+) -> tuple[str, dict[int, int]]:
+    has_display_env = bool(_TOP_LEVEL_DISPLAY_MATH_ENV_RE.search(expr))
+    if is_text and not has_display_env:
+        opts = f"[border=1mm,varwidth={_TEXT_MAX_WIDTH}]"
+        # A colour change inside the varwidth box stops it shrinking to the
+        # text's natural width, so set the colour before the document starts.
+        document_start = [r"\color{customtext}", r"\begin{document}"]
+    else:
+        opts = "[varwidth,border=1mm]" if has_display_env else "[border=1mm]"
+        document_start = [r"\begin{document}", r"\color{customtext}"]
+    header_lines = [
+        rf"\documentclass{opts}{{standalone}}",
+        r"\usepackage{amsmath}",
+        r"\usepackage{amssymb}",
+        r"\usepackage{amsfonts}",
+        r"\usepackage{xcolor}",
+        r"\definecolor{customtext}{HTML}{FFFFFF}",
+        *_required_package_lines(expr),
+        *document_start,
+    ]
+    generated = "\n".join([*header_lines, expr, r"\end{document}"])
+    return generated, _offset_line_map(expr, len(header_lines) + 1)
 
 
 def _build_inline_document(expr: str) -> str:
@@ -1337,7 +1433,7 @@ def _format_environment_error(
     line_no: int | None,
     snippet: str | None = None,
 ) -> str:
-    required_package = _ENVIRONMENT_PACKAGE_HINTS.get(env_name.lower())
+    required_package = _ENVIRONMENT_PACKAGES.get(env_name.lower())
     if required_package:
         return _format_user_error(
             "LaTeX environment error",
@@ -1596,6 +1692,8 @@ def _ensure_math_delimiters(expr: str) -> str:
         result = _wrap_display_math_batch(display_batch_blocks)
     elif _contains_explicit_display_math_blocks(stripped):
         result = _normalize_display_math_blocks(stripped)
+    elif _is_text_with_inline_math(stripped):
+        result = stripped
     elif _has_explicit_math_delimiters(stripped):
         result = stripped
     else:
@@ -1666,6 +1764,56 @@ def _has_explicit_math_delimiters(expr: str) -> bool:
     if expr.startswith("$") and expr.endswith("$"):
         return True
     return False
+
+
+_MATH_SEGMENT_DELIMITERS = (("$$", "$$"), (r"\(", r"\)"), (r"\[", r"\]"), ("$", "$"))
+_INLINE_MATH_OPENERS = ("$", r"\(")
+_MATH_ONLY_CHARS = "^_"
+
+
+def _math_segment_delimiters_at(expr: str, index: int) -> tuple[str, str] | None:
+    for opener, closer in _MATH_SEGMENT_DELIMITERS:
+        if expr.startswith(opener, index):
+            return opener, closer
+    return None
+
+
+def _is_text_with_inline_math(expr: str) -> bool:
+    """
+    True when expr is prose with inline `$...$` or `\\(...\\)` math, so it should
+    render in text mode instead of being wrapped in math mode.
+
+    Math delimiters nested inside braces (e.g. `\\text{if $x$}` in a formula) are
+    ignored, and `^` or `_` outside math means the input is really a formula.
+    """
+    has_inline_math = False
+    has_outside_text = False
+    closer: str | None = None
+    brace_depth = 0
+    i = 0
+    while i < len(expr):
+        if closer is None:
+            delimiters = _math_segment_delimiters_at(expr, i) if brace_depth == 0 else None
+            if delimiters:
+                opener, closer = delimiters
+                has_inline_math = has_inline_math or opener in _INLINE_MATH_OPENERS
+                i += len(opener)
+                continue
+            char = expr[i]
+            if brace_depth == 0 and char in _MATH_ONLY_CHARS:
+                return False
+            if char == "{":
+                brace_depth += 1
+            elif char == "}":
+                brace_depth -= 1
+            has_outside_text = has_outside_text or not char.isspace()
+        elif expr.startswith(closer, i):
+            i += len(closer)
+            closer = None
+            continue
+        i += 2 if expr[i] == "\\" else 1
+
+    return closer is None and has_inline_math and has_outside_text
 
 
 def remove_hazardous_latex(expr: str) -> str:
