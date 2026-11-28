@@ -1548,6 +1548,8 @@ def _ensure_math_delimiters(expr: str) -> str:
         result = _wrap_display_math_batch(display_batch_blocks)
     elif _contains_explicit_display_math_blocks(stripped):
         result = _normalize_display_math_blocks(stripped)
+    elif _is_text_with_inline_math(stripped):
+        result = stripped
     elif _has_explicit_math_delimiters(stripped):
         result = stripped
     else:

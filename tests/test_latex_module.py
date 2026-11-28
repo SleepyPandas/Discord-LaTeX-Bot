@@ -745,6 +745,28 @@ class LatexModuleTestCase(unittest.TestCase):
 
         self.assertEqual(result, r"$\displaystyle latex \alpha + \beta$")
 
+    def test_remove_superfluous_keeps_text_with_inline_math_in_text_mode(self):
+        expr = (
+            r"Firma $\text{F}$ zatrudnia $160$ osób. Rozkład płac brutto "
+            r"pracowników tej firmy przedstawia poniższy diagram."
+        )
+
+        self.assertEqual(latex_module.remove_superfluous(expr), expr)
+
+    def test_remove_superfluous_still_normalizes_display_blocks_in_mixed_text(self):
+        result = latex_module.remove_superfluous(r"Since $x > 0$, we get \[x^2 > 0\] as required.")
+
+        self.assertEqual(result, r"Since $x > 0$, we get $\displaystyle x^2 > 0$ as required.")
+
+    def test_prepare_render_request_keeps_mixed_text_out_of_math_mode(self):
+        expr = r"Firma $\text{F}$ zatrudnia $160$ osób."
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertIsNone(render_request.preflight_issue)
+        self.assertEqual(render_request.input_kind, "inline")
+        self.assertNotIn(r"\displaystyle", render_request.latex_code)
+        self.assertEqual(render_request.latex_code.splitlines()[8], expr)
+
     def test_is_text_with_inline_math_rejects_pure_math(self):
         cases = (
             r"\frac{1}{2}",
