@@ -1,9 +1,11 @@
 import logging
 import re
 from dataclasses import dataclass, field
+from io import BytesIO
 
 from command_suggestions import suggest_command
 from modified_packages import InlineDviPngRenderer, Latex2PNG
+from PIL import Image, ImageChops
 from unicode_math import replace_unicode_math
 
 _logger = logging.getLogger(__name__)
@@ -14,6 +16,8 @@ _UNKNOWN_COMPILE_ERROR = (
 MAX_LATEX_INPUT_CHARS = 4000
 MAX_RENDER_DPI = 300
 _TEXT_MAX_WIDTH = "12cm"
+# Padding around trimmed ink, in inches. Scales with DPI so margins look the same.
+_PNG_PAD_INCHES = 0.05
 
 _COMPILER_LOG_PREFIX = "Compilation failed with error logs:"
 _STRUCTURED_STANDALONE_ENV_RE = re.compile(
@@ -804,12 +808,76 @@ def text_to_latex(expr: str, output_file: str, dpi=300) -> bool | str:
         return user_error or _UNKNOWN_COMPILE_ERROR
 
     png_bytes = _coerce_png_bytes(png_data, output_file)
+    if not _content_suggests_tikz(render_request.source_expr):
+        png_bytes = _trim_and_pad_png(
+            png_bytes,
+            dpi=render_request.render_dpi,
+            transparent=render_request.transparent,
+        )
 
     with open(output_file + '.png', 'wb') as f:
         f.write(png_bytes)
 
     _logger.debug("PNG generated output_file=%s.png", output_file)
     return True
+
+
+def _trim_and_pad_png(png_bytes: bytes, dpi: int, transparent: bool) -> bytes:
+    """Crop to real ink, then add a DPI-scaled uniform margin.
+
+    Prevents left/right glyph clipping from tight TeX boxes while keeping a
+    consistent visual border at every render size.
+    """
+    if not png_bytes:
+        return png_bytes
+
+    try:
+        image = Image.open(BytesIO(png_bytes))
+        image.load()
+    except Exception:
+        _logger.warning("Failed to open PNG for trim/pad; returning original bytes")
+        return png_bytes
+
+    pad_px = max(1, int(round(dpi * _PNG_PAD_INCHES)))
+
+    if transparent:
+        rgba = image.convert("RGBA")
+        bbox = rgba.getchannel("A").getbbox()
+        if bbox is None:
+            return png_bytes
+        cropped = rgba.crop(bbox)
+        padded = Image.new(
+            "RGBA",
+            (cropped.width + 2 * pad_px, cropped.height + 2 * pad_px),
+            (0, 0, 0, 0),
+        )
+        padded.paste(cropped, (pad_px, pad_px))
+    else:
+        rgb = image.convert("RGB")
+        # Treat near-white as background so anti-aliased fringe still trims cleanly.
+        bg_threshold = 250
+        r, g, b = rgb.split()
+        ink_mask = ImageChops.lighter(
+            ImageChops.lighter(
+                r.point(lambda p: 255 if p < bg_threshold else 0),
+                g.point(lambda p: 255 if p < bg_threshold else 0),
+            ),
+            b.point(lambda p: 255 if p < bg_threshold else 0),
+        )
+        bbox = ink_mask.getbbox()
+        if bbox is None:
+            return png_bytes
+        cropped = rgb.crop(bbox)
+        padded = Image.new(
+            "RGB",
+            (cropped.width + 2 * pad_px, cropped.height + 2 * pad_px),
+            (255, 255, 255),
+        )
+        padded.paste(cropped, (pad_px, pad_px))
+
+    buffer = BytesIO()
+    padded.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def _is_full_document(expr: str) -> bool:
@@ -843,7 +911,7 @@ def _documentclass_options_for_content(latex_code: str) -> str:
     # `tikz` itself, so plain `[border=6pt]` crops tightly.
     if _CIRCUITIKZ_ENV_RE.search(_strip_comments_preserving_lines(latex_code)):
         return "[border=6pt]"
-    return "[tikz,border=6pt]" if _content_suggests_tikz(latex_code) else "[varwidth,border=1mm]"
+    return "[tikz,border=6pt]" if _content_suggests_tikz(latex_code) else "[varwidth,border=4pt]"
 
 
 def _needs_standalone_document_shell(expr: str) -> bool:
@@ -1084,12 +1152,12 @@ def _build_inline_document_with_line_map(
 ) -> tuple[str, dict[int, int]]:
     has_display_env = bool(_TOP_LEVEL_DISPLAY_MATH_ENV_RE.search(expr))
     if is_text and not has_display_env:
-        opts = f"[border=1mm,varwidth={_TEXT_MAX_WIDTH}]"
+        opts = f"[border=4pt,varwidth={_TEXT_MAX_WIDTH}]"
         # A colour change inside the varwidth box stops it shrinking to the
         # text's natural width, so set the colour before the document starts.
         document_start = [r"\color{customtext}", r"\begin{document}"]
     else:
-        opts = "[varwidth,border=1mm]" if has_display_env else "[border=1mm]"
+        opts = "[varwidth,border=4pt]" if has_display_env else "[border=4pt]"
         document_start = [r"\begin{document}", r"\color{customtext}"]
     header_lines = [
         rf"\documentclass{opts}{{standalone}}",

@@ -323,8 +323,8 @@ class LatexCompilerTestCase(unittest.TestCase):
         self.assertTrue(any(arg.startswith("-output-directory=") for arg in latex_command))
 
         self.assertEqual(dvipng_command[0], "dvipng")
-        self.assertIn("-T", dvipng_command)
-        self.assertIn("tight", dvipng_command)
+        self.assertNotIn("-T", dvipng_command)
+        self.assertNotIn("tight", dvipng_command)
         self.assertIn("-bg", dvipng_command)
         self.assertIn("Transparent", dvipng_command)
         self.assertIn("-D", dvipng_command)
