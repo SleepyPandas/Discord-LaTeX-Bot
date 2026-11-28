@@ -1017,6 +1017,13 @@ class LatexModuleTestCase(unittest.TestCase):
 
         self.assertIn(r"\documentclass[tikz,border=10pt]{standalone}", result)
 
+    def test_normalize_full_document_uses_plain_border_for_circuitikz(self):
+        expr = r"\begin{circuitikz}\draw (0,0) to[R=$R_1$] (2,0);\end{circuitikz}"
+        result = latex_module._normalize_full_document(expr)
+
+        self.assertTrue(result.startswith(r"\documentclass[border=6pt]{standalone}"))
+        self.assertIn(r"\usepackage{circuitikz}", result)
+
     def test_text_to_latex_returns_fallback_on_unknown_compile_failure(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             output_base = str(Path(temp_dir) / "failed_render")

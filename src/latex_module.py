@@ -16,6 +16,7 @@ _COMPILER_LOG_PREFIX = "Compilation failed with error logs:"
 _STRUCTURED_STANDALONE_ENV_RE = re.compile(
     r"\\begin\{(?:tikzpicture|tikzcd|circuitikz|pgfpicture|axis)\}"
 )
+_CIRCUITIKZ_ENV_RE = re.compile(r"\\begin\{circuitikz\}")
 _TOP_LEVEL_DISPLAY_MATH_ENV_RE = re.compile(
     r"\\begin\{(?:align\*?|gather\*?|multline\*?|flalign\*?|alignat\*?|equation\*?|displaymath|eqnarray\*?)\b"
 )
@@ -824,6 +825,11 @@ def _content_suggests_tikz(latex_code: str) -> bool:
 
 
 def _documentclass_options_for_content(latex_code: str) -> str:
+    # `standalone`'s `tikz` option enables `multi=tikzpicture`, leaving
+    # `circuitikz` environments uncropped on a full page; `circuitikz` loads
+    # `tikz` itself, so plain `[border=6pt]` crops tightly.
+    if _CIRCUITIKZ_ENV_RE.search(_strip_comments_preserving_lines(latex_code)):
+        return "[border=6pt]"
     return "[tikz,border=6pt]" if _content_suggests_tikz(latex_code) else "[varwidth,border=1mm]"
 
 

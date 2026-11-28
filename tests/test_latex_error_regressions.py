@@ -1,4 +1,5 @@
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -147,6 +148,19 @@ class LatexFriendlyRegressionTestCase(unittest.TestCase):
                     result = latex_module.text_to_latex(expr, output_base)
 
                 self.assertIs(result, True)
+
+    def test_circuitikz_renders_tightly_cropped(self):
+        expr = r"\begin{circuitikz}\draw (0,0) to[R=$R_1$] (2,0) to[C] (4,0);\end{circuitikz}"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "circuitikz_crop")
+            result = latex_module.text_to_latex(expr, output_base, dpi=300)
+            self.assertIs(result, True)
+            png_bytes = Path(output_base + ".png").read_bytes()
+
+        self.assertTrue(png_bytes.startswith(b"\x89PNG"))
+        width, height = struct.unpack(">II", png_bytes[16:24])
+        self.assertLess(width, 1000)
+        self.assertLess(height, 1000)
 
     def test_auto_added_command_packages_render_on_dvipng_fast_path(self):
         if not (shutil.which("latex") and shutil.which("dvipng")):
