@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -18,8 +19,26 @@ _BANNED_ERROR_PHRASES = (
 )
 
 
+_TEXT_WITH_INLINE_MATH_CASES = (
+    (
+        r"Firma $\text{F}$ zatrudnia $160$ osób. Rozkład płac brutto pracowników "
+        r"tej firmy przedstawia poniższy diagram."
+    ),
+    r"$A_{\text{x}}$ = $250 \text{ J}$",
+    (
+        r"Let $f(x) = x^2 + 1$ for all real $x$. We want the minimum of $f$ on $[-1, 2]$."
+        "\n\n"
+        r"Since $f'(x) = 2x$, the only critical point is $x = 0$, so the minimum is $f(0) = 1$."
+    ),
+)
+
+
 def _toolchain_available() -> bool:
     return bool(shutil.which("pdflatex"))
+
+
+def _png_width(path: str) -> int:
+    return int.from_bytes(Path(path).read_bytes()[16:20], "big")
 
 
 class LatexFriendlyRegressionTestCase(unittest.TestCase):
@@ -118,6 +137,41 @@ class LatexFriendlyRegressionTestCase(unittest.TestCase):
                     result = latex_module.text_to_latex(expr, output_base)
 
                 self.assertIs(result, True)
+
+    def test_text_with_inline_math_renders_with_dvipng(self):
+        for expr in _TEXT_WITH_INLINE_MATH_CASES:
+            with self.subTest(expr=expr):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    output_base = str(Path(temp_dir) / "text_dvipng")
+                    with patch.object(
+                        latex_module,
+                        "Latex2PNG",
+                        side_effect=AssertionError("dvipng fast path should not fall back"),
+                    ):
+                        result = latex_module.text_to_latex(expr, output_base)
+
+                self.assertIs(result, True)
+
+    def test_text_with_inline_math_renders_with_pdflatex(self):
+        for expr in _TEXT_WITH_INLINE_MATH_CASES:
+            with self.subTest(expr=expr):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    output_base = str(Path(temp_dir) / "text_pdflatex")
+                    with patch.object(latex_module, "_is_dvipng_fast_path_eligible", return_value=False):
+                        result = latex_module.text_to_latex(expr, output_base)
+
+                self.assertIs(result, True)
+
+    def test_short_text_with_inline_math_shrinks_to_natural_width(self):
+        expr = r"$A_{\text{x}}$ = $250 \text{ J}$"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "text_short")
+            with patch.object(latex_module, "_is_dvipng_fast_path_eligible", return_value=False):
+                result = latex_module.text_to_latex(expr, output_base)
+            width = _png_width(output_base + ".png")
+
+        self.assertIs(result, True)
+        self.assertLess(width, 600)
 
     def test_nested_command_does_not_blame_outer_command(self):
         expr = r"\frac{\foo}{2}"
