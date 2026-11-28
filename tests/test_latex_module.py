@@ -786,6 +786,25 @@ class LatexModuleTestCase(unittest.TestCase):
             "Input too long: 4001 characters. Max is 4000 characters.",
         )
 
+    def test_text_to_latex_rejects_dpi_above_max(self):
+        self.assertEqual(latex_module.MAX_RENDER_DPI, 450)
+        result = latex_module.text_to_latex(r"x^2", "unused_output", dpi=451)
+        self.assertEqual(result, "DPI too large: 451. Max is 450.")
+
+    def test_text_to_latex_accepts_max_dpi_preset(self):
+        png_payload = PNG_SIGNATURE + b"huge-dpi"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "huge_dpi")
+            with patch.object(latex_module, "InlineDviPngRenderer") as mock_dvipng:
+                mock_dvipng.return_value.compile.return_value = png_payload
+                result = latex_module.text_to_latex(r"x^2", output_base, dpi=450)
+
+        self.assertEqual(result, True)
+        self.assertEqual(
+            mock_dvipng.return_value.compile.call_args.kwargs["dpi"],
+            450,
+        )
+
     def test_text_to_latex_counts_literal_latex_prefix_toward_input_limit(self):
         result = latex_module.text_to_latex(
             "latex " + ("x" * latex_module.MAX_LATEX_INPUT_CHARS),

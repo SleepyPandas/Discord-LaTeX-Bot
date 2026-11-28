@@ -14,7 +14,7 @@ _UNKNOWN_COMPILE_ERROR = (
 )
 
 MAX_LATEX_INPUT_CHARS = 4000
-MAX_RENDER_DPI = 300
+MAX_RENDER_DPI = 450
 _TEXT_MAX_WIDTH = "12cm"
 # Padding around trimmed ink, in inches. Scales with DPI so margins look the same.
 _PNG_PAD_INCHES = 0.05
