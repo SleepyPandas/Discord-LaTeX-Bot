@@ -202,6 +202,10 @@ def _install_bot_import_stubs() -> None:
             self.name = name
             self.value = value
 
+        # Real `app_commands.Choice` is generic; bot.py annotates `Choice[int]`.
+        def __class_getitem__(cls, _item):
+            return cls
+
     app_commands_module = types.SimpleNamespace(
         allowed_contexts=lambda **kwargs: (lambda func: func),
         allowed_installs=lambda **kwargs: (lambda func: func),
