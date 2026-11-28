@@ -681,20 +681,6 @@ def _detect_brace_issue(expr: str) -> PreflightIssue | None:
     )
 
 
-def _detect_missing_environment_package(expr: str) -> PreflightIssue | None:
-    imported_packages = _parse_imported_packages(expr)
-    for match in re.finditer(r"\\begin\{([^}]+)\}", expr):
-        env_name = match.group(1).strip()
-        required_package = _ENVIRONMENT_PACKAGES.get(env_name.lower())
-        if required_package and required_package.lower() not in imported_packages:
-            return PreflightIssue(
-                category="LaTeX environment error",
-                message=f"`{env_name}` requires `\\usepackage{{{required_package}}}` in the preamble.",
-                line_no=_line_number_at_offset(expr, match.start()),
-            )
-    return None
-
-
 def _run_preflight_checks(expr: str) -> PreflightIssue | None:
     checked_expr = _strip_comments_preserving_lines(expr)
     for detector in (
@@ -703,7 +689,6 @@ def _run_preflight_checks(expr: str) -> PreflightIssue | None:
         _detect_math_delimiter_issue,
         _detect_left_right_issue,
         _detect_brace_issue,
-        _detect_missing_environment_package,
     ):
         issue = detector(checked_expr)
         if issue:

@@ -80,10 +80,6 @@ class LatexFriendlyRegressionTestCase(unittest.TestCase):
                 ("LaTeX command error (line 1):", r"`\foo` is undefined."),
             ),
             (
-                "\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}",
-                ("LaTeX environment error (line 1):", r"`tikzcd` requires `\usepackage{tikz-cd}` in the preamble."),
-            ),
-            (
                 "\\usepackage{minted}\n\\begin{document}x\\end{document}",
                 ("Unsupported LaTeX feature (line 1):", "package `minted` requires shell escape"),
             ),
@@ -109,6 +105,7 @@ class LatexFriendlyRegressionTestCase(unittest.TestCase):
             r"\begin{bmatrix}1 & 2\\3 & 4\end{bmatrix}",
             r"\begin{align*} 1 &= 1 \\ \implies 1 &= (1 + 1) - 1 \end{align*}",
             r"\begin{gather*} x = 1 \end{gather*}",
+            "\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}",
         )
 
         for expr in cases:

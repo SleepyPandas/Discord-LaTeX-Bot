@@ -589,6 +589,16 @@ class LatexModuleTestCase(unittest.TestCase):
             ),
         )
 
+    def test_preflight_accepts_environments_whose_package_is_auto_added(self):
+        cases = (
+            "\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}",
+            r"\begin{tikzpicture}\begin{axis}\addplot {x};\end{axis}\end{tikzpicture}",
+            r"\begin{circuitikz}\draw (0,0) to[R] (2,0);\end{circuitikz}",
+        )
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertIsNone(latex_module._run_preflight_checks(expr))
+
     def test_preflight_ignores_commented_unsupported_feature(self):
         issue = latex_module._run_preflight_checks("% \\usepackage{minted}")
 
@@ -1141,6 +1151,25 @@ class LatexModuleTestCase(unittest.TestCase):
         self.assertIn(r"\draw (0,0) -- (1,1);", tex)
         self.assertNotIn(r"$\displaystyle", tex)
         self.assertFalse(compile_kwargs.get("transparent", True))
+
+    def test_text_to_latex_compiles_tikzcd_without_import_by_adding_package(self):
+        png_payload = PNG_SIGNATURE + b"tikzcd-auto-package"
+        expr = "\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "tikzcd_auto_package")
+            with patch.object(latex_module, "InlineDviPngRenderer") as mock_dvipng_renderer, patch.object(
+                latex_module,
+                "Latex2PNG",
+            ) as mock_latex2png:
+                mock_latex2png.return_value.compile.return_value = png_payload
+
+                result = latex_module.text_to_latex(expr, output_base, dpi=300)
+
+        self.assertEqual(result, True)
+        mock_dvipng_renderer.assert_not_called()
+        compile_args, _compile_kwargs = mock_latex2png.return_value.compile.call_args
+        self.assertIn(r"\usepackage{tikz-cd}", compile_args[0])
 
     def test_text_to_latex_routes_raw_draw_fragment_through_pdf_renderer(self):
         png_payload = PNG_SIGNATURE + b"raw-draw"
