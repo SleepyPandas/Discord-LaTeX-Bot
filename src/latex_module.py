@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 from command_suggestions import suggest_command
 from modified_packages import InlineDviPngRenderer, Latex2PNG
+from unicode_math import replace_unicode_math
 
 _logger = logging.getLogger(__name__)
 _UNKNOWN_COMPILE_ERROR = (
@@ -28,6 +29,10 @@ _RAW_TIKZ_BODY_CMD_RE = re.compile(
 )
 _TRUNCATED_COMPLEX_DOC_ERROR_RE = re.compile(
     r"file\s+ended\s+while\s+scanning\s+use\s+of\s+\\end\b",
+    re.IGNORECASE,
+)
+_UNICODE_CHARACTER_NOT_SET_UP_RE = re.compile(
+    r"Unicode character .*?\(U\+([0-9A-Fa-f]{4,6})\)\s*not set up",
     re.IGNORECASE,
 )
 _COMMAND_TOKEN_RE = re.compile(r"\\+[A-Za-z@]+")
@@ -883,8 +888,10 @@ def _prepare_render_request(expr: str, dpi: int) -> RenderRequest:
         and (_is_full_document(stripped) or _needs_standalone_document_shell(stripped))
     ):
         preflight_issue = None
+    # Full documents own their preamble, so their Unicode handling is left to the user.
+    render_expr = expr if r"\documentclass" in stripped else replace_unicode_math(expr)
     if _is_full_document(stripped) or _needs_standalone_document_shell(stripped):
-        latex_code, line_map = _normalize_full_document_with_line_map(expr)
+        latex_code, line_map = _normalize_full_document_with_line_map(render_expr)
         return RenderRequest(
             source_expr=stripped,
             latex_code=latex_code,
@@ -894,7 +901,7 @@ def _prepare_render_request(expr: str, dpi: int) -> RenderRequest:
             generated_to_user_line=line_map,
             preflight_issue=preflight_issue,
         )
-    inline_expr = remove_superfluous(expr)
+    inline_expr = remove_superfluous(render_expr)
     latex_code, line_map = _build_inline_document_with_line_map(inline_expr)
     return RenderRequest(
         source_expr=stripped,
@@ -1358,6 +1365,17 @@ def _classify_compile_error(
         render_request.source_expr if render_request else None,
         user_line_no,
     )
+
+    unicode_match = _UNICODE_CHARACTER_NOT_SET_UP_RE.search(log_text)
+    if unicode_match:
+        code_point = unicode_match.group(1).upper()
+        return _format_user_error(
+            "LaTeX syntax error",
+            f"`{chr(int(code_point, 16))}` (U+{code_point}) isn't supported by this renderer; "
+            "replace it with a LaTeX command (for example `\\pi` for `π`).",
+            user_line_no,
+            snippet=snippet,
+        )
 
     file_ended_match = re.search(
         r"file\s+ended\s+while\s+scanning\s+use\s+of\s+(\\[A-Za-z@]+)",

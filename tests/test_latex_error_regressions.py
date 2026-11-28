@@ -284,6 +284,45 @@ class LatexFriendlyRegressionTestCase(unittest.TestCase):
         self.assertIn("> 4 | \\badcmd &= 2", snippet_body)
         self.assertIn("  5 | \\end{align*}", snippet_body)
 
+    def test_unicode_math_symbols_from_user_logs_render(self):
+        cases = (
+            r"x = \frac{-b±\sqrt{b²-4ac}}{2a}",
+            r"\frac{100π² + 9.0402}{1.4626}",
+            "e = mc²",
+            "f_lim(BMS)+ε_0(505)",
+            "√{b²-4ac} + ∛8 + aₙ₊₁ + x⁻¹ + e^π ≤ ∞",
+            r"\text{café naïve, angle 90°, π ≈ 3.14}",
+        )
+
+        for expr in cases:
+            with self.subTest(expr=expr):
+                with tempfile.TemporaryDirectory() as temp_dir:
+                    output_base = str(Path(temp_dir) / "unicode_success")
+                    result = latex_module.text_to_latex(expr, output_base)
+
+                self.assertIs(result, True)
+
+    def test_unmapped_unicode_character_gets_friendly_error(self):
+        self.assertFriendlyFailure(
+            "☃ + 1",
+            (
+                "LaTeX syntax error (line 1):",
+                "`☃` (U+2603) isn't supported by this renderer",
+            ),
+        )
+
+    def test_unicode_math_failure_snippet_shows_original_text(self):
+        expr = "a = π\n\\badcmd"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "failure_unicode_snippet")
+            result = latex_module.text_to_latex(expr, output_base)
+
+        self.assertIsInstance(result, str)
+        self.assertIn("LaTeX command error (line 2):", result)
+        self.assertIn("  1 | a = π", result)
+        self.assertIn("> 2 | \\badcmd", result)
+        self.assertNotIn(r"\ensuremath", result)
+
 
 if __name__ == "__main__":
     unittest.main()

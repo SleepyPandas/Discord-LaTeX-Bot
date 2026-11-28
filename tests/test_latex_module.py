@@ -65,6 +65,34 @@ class LatexModuleTestCase(unittest.TestCase):
             "`\\usepackage{tikz-cd}` in the preamble.",
         )
 
+    def test_find_latex_error_explains_unmapped_unicode_character(self):
+        render_request = latex_module._prepare_render_request("☃ + 1", 300)
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "[main.log]\n"
+            "main.tex:9: LaTeX Error: Unicode character ☃ (U+2603)\n"
+            "               not set up for use with LaTeX.\n"
+        )
+
+        result = latex_module.find_latex_error(compiler_log, render_request=render_request)
+
+        self.assertEqual(
+            result,
+            "LaTeX syntax error (line 1): `☃` (U+2603) isn't supported by this renderer; "
+            "replace it with a LaTeX command (for example `\\pi` for `π`).",
+        )
+
+    def test_find_latex_error_names_unicode_character_from_code_point(self):
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "! LaTeX Error: Unicode character \ufffd\ufffd (U+200b)\n"
+            "               not set up for use with LaTeX."
+        )
+
+        result = latex_module.find_latex_error(compiler_log)
+
+        self.assertTrue(result.startswith("LaTeX syntax error: `\u200b` (U+200B) isn't supported"))
+
     def test_find_latex_error_rewrites_missing_brace_inserted_with_render_request_context(self):
         render_request = latex_module._prepare_render_request(r"\sqrt{2", 300)
         compiler_log = (
@@ -913,6 +941,49 @@ class LatexModuleTestCase(unittest.TestCase):
         self.assertIn(r"$\displaystyle \frac{1}{2}$", compile_args[0])
         self.assertEqual(compile_kwargs["dpi"], 275)
         self.assertTrue(compile_kwargs["transparent"])
+
+    def test_text_to_latex_converts_unicode_math_symbols_in_generated_latex(self):
+        png_payload = PNG_SIGNATURE + b"unicode-math"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "unicode_render")
+            with patch.object(latex_module, "InlineDviPngRenderer") as mock_dvipng_renderer, patch.object(
+                latex_module,
+                "Latex2PNG",
+            ) as mock_latex2png:
+                mock_dvipng_renderer.return_value.compile.return_value = png_payload
+
+                result = latex_module.text_to_latex(r"x = \frac{-b±\sqrt{b²-4ac}}{2a}", output_base)
+
+        self.assertEqual(result, True)
+        mock_latex2png.assert_not_called()
+        latex_code = mock_dvipng_renderer.return_value.compile.call_args.args[0]
+        self.assertIn(
+            r"$\displaystyle x = \frac{-b\ensuremath{\pm}\sqrt{b\ensuremath{^{2}}-4ac}}{2a}$",
+            latex_code,
+        )
+
+    def test_prepare_render_request_keeps_original_source_for_error_snippets(self):
+        expr = "a = π\n\\foo"
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertEqual(render_request.source_expr, expr)
+        self.assertIn(r"a = \ensuremath{\pi}", render_request.latex_code)
+        self.assertEqual(render_request.generated_to_user_line, {9: 1, 10: 2})
+
+    def test_prepare_render_request_converts_unicode_math_in_standalone_fragments(self):
+        expr = "\\begin{tikzpicture}\\node {π};\\end{tikzpicture}"
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertEqual(render_request.input_kind, "structured")
+        self.assertIn(r"\node {\ensuremath{\pi}};", render_request.latex_code)
+
+    def test_prepare_render_request_leaves_unicode_in_full_documents_untouched(self):
+        expr = "\\documentclass{article}\n\\begin{document}\nπ\n\\end{document}"
+        render_request = latex_module._prepare_render_request(expr, 300)
+
+        self.assertIn("\nπ\n", render_request.latex_code)
+        self.assertNotIn(r"\ensuremath", render_request.latex_code)
 
     def test_text_to_latex_falls_back_to_pdf_renderer_when_dvipng_fails(self):
         png_payload = PNG_SIGNATURE + b"fallback-pdf"
