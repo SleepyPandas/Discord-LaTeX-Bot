@@ -745,6 +745,75 @@ class LatexModuleTestCase(unittest.TestCase):
 
         self.assertEqual(result, r"$\displaystyle latex \alpha + \beta$")
 
+    def test_required_package_lines_for_known_environments(self):
+        cases = (
+            ("\\begin{tikzcd}\nA \\arrow[r] & B\n\\end{tikzcd}", [r"\usepackage{tikz-cd}"]),
+            (
+                r"\begin{tikzpicture}\begin{axis}\addplot {x};\end{axis}\end{tikzpicture}",
+                [r"\usepackage{pgfplots}", r"\pgfplotsset{compat=1.18}"],
+            ),
+            (
+                r"\begin{tikzpicture}\begin{loglogaxis}\addplot {x};\end{loglogaxis}\end{tikzpicture}",
+                [r"\usepackage{pgfplots}", r"\pgfplotsset{compat=1.18}"],
+            ),
+            (r"\begin{circuitikz}\draw (0,0) to[R] (2,0);\end{circuitikz}", [r"\usepackage{circuitikz}"]),
+        )
+        for expr, expected in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(latex_module._required_package_lines(expr), expected)
+
+    def test_required_package_lines_for_known_commands(self):
+        cases = (
+            (r"\mathscr{F}", [r"\usepackage{mathrsfs}"]),
+            (r"\cancel{x} + \cancelto{0}{y} + \bcancel{z}", [r"\usepackage{cancel}"]),
+            (r"\bm{x}", [r"\usepackage{bm}"]),
+            (r"f \coloneqq g", [r"\usepackage{mathtools}"]),
+            (r"\bm{v} = \mathscr{L}", [r"\usepackage{bm}", r"\usepackage{mathrsfs}"]),
+        )
+        for expr, expected in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(latex_module._required_package_lines(expr), expected)
+
+    def test_required_package_lines_ignores_lookalike_tokens(self):
+        cases = (
+            r"\frac{1}{2}",
+            r"a \bmod b",
+            r"a \\bm",
+            r"\mathscrx",
+            "% \\begin{tikzcd}\nx",
+            r"\end{axis}",
+        )
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(latex_module._required_package_lines(expr), [])
+
+    def test_required_package_lines_skips_packages_the_user_imports(self):
+        cases = (
+            "\\usepackage{tikz-cd}\n\\begin{tikzcd}A\\end{tikzcd}",
+            "\\usepackage{amsmath, tikz-cd}\n\\begin{tikzcd}A\\end{tikzcd}",
+            "\\usepackage[compat=1.17]{pgfplots}\n\\begin{tikzpicture}\\begin{axis}\\end{axis}\\end{tikzpicture}",
+            "\\RequirePackage{mathrsfs}\n\\mathscr{F}",
+        )
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(latex_module._required_package_lines(expr), [])
+
+    def test_required_package_lines_still_adds_package_when_import_is_commented_out(self):
+        expr = "% \\usepackage{tikz-cd}\n\\begin{tikzcd}A\\end{tikzcd}"
+
+        self.assertEqual(latex_module._required_package_lines(expr), [r"\usepackage{tikz-cd}"])
+
+    def test_required_package_lines_skips_commands_the_user_defines(self):
+        cases = (
+            r"\newcommand{\bm}[1]{\boldsymbol{#1}} \bm{x}",
+            r"\renewcommand\cancel[1]{#1} \cancel{x}",
+            r"\def\mathscr{\mathcal} \mathscr{F}",
+            r"\DeclareMathOperator{\coloneqq}{:=} a \coloneqq b",
+        )
+        for expr in cases:
+            with self.subTest(expr=expr):
+                self.assertEqual(latex_module._required_package_lines(expr), [])
+
     def test_normalize_full_document_adds_standalone_class_when_missing(self):
         result = latex_module._normalize_full_document(r"\begin{document}x\end{document}")
 

@@ -66,11 +66,28 @@ _SHELL_ESCAPE_PATTERNS = (
         "the `pythontex` feature requires external code execution, which this renderer disables.",
     ),
 )
-_ENVIRONMENT_PACKAGE_HINTS = {
+_ENVIRONMENT_PACKAGES = {
     "tikzcd": "tikz-cd",
     "circuitikz": "circuitikz",
     "axis": "pgfplots",
+    "semilogxaxis": "pgfplots",
+    "semilogyaxis": "pgfplots",
+    "loglogaxis": "pgfplots",
 }
+_COMMAND_PACKAGES = {
+    r"\mathscr": "mathrsfs",
+    r"\cancel": "cancel",
+    r"\bcancel": "cancel",
+    r"\xcancel": "cancel",
+    r"\cancelto": "cancel",
+    r"\bm": "bm",
+    r"\coloneqq": "mathtools",
+    r"\eqqcolon": "mathtools",
+}
+_PACKAGE_SETUP_LINES = {
+    "pgfplots": (r"\pgfplotsset{compat=1.18}",),
+}
+_COMMAND_REFERENCE_RE = re.compile(r"\\(?:([A-Za-z@]+)|.)")
 _COMMAND_CLOSE_HINTS = {
     r"\frac": r"Missing `}` to finish `\frac{...}{...}`.",
     r"\sqrt": r"Missing `}` to finish `\sqrt{...}`.",
@@ -436,6 +453,46 @@ def _parse_imported_packages(expr: str) -> set[str]:
     return packages
 
 
+def _user_defines_command(expr: str, command: str) -> bool:
+    name = re.escape(command)
+    return bool(
+        re.search(
+            rf"\\(?:(?:re)?newcommand|providecommand|DeclareRobustCommand|DeclareMathOperator)\*?"
+            rf"\s*\{{?\s*{name}(?![A-Za-z@])",
+            expr,
+        )
+        or re.search(rf"\\(?:[gex]?def|let)\s*{name}(?![A-Za-z@])", expr)
+    )
+
+
+def _required_package_lines(expr: str) -> list[str]:
+    """Return preamble lines for known packages the input uses but does not import."""
+    code = _strip_comments_preserving_lines(expr)
+    required_packages: list[str] = []
+    for match in _ENVIRONMENT_TOKEN_RE.finditer(code):
+        if match.group(1) != "begin":
+            continue
+        package = _ENVIRONMENT_PACKAGES.get(match.group(2).strip())
+        if package:
+            required_packages.append(package)
+    for match in _COMMAND_REFERENCE_RE.finditer(code):
+        if not match.group(1):
+            continue
+        command = "\\" + match.group(1)
+        package = _COMMAND_PACKAGES.get(command)
+        if package and not _user_defines_command(code, command):
+            required_packages.append(package)
+
+    imported_packages = _parse_imported_packages(code)
+    lines: list[str] = []
+    for package in dict.fromkeys(required_packages):
+        if package in imported_packages:
+            continue
+        lines.append(rf"\usepackage{{{package}}}")
+        lines.extend(_PACKAGE_SETUP_LINES.get(package, ()))
+    return lines
+
+
 def _detect_unsupported_feature(expr: str) -> PreflightIssue | None:
     for pattern, message in _SHELL_ESCAPE_PATTERNS:
         match = pattern.search(expr)
@@ -628,7 +685,7 @@ def _detect_missing_environment_package(expr: str) -> PreflightIssue | None:
     imported_packages = _parse_imported_packages(expr)
     for match in re.finditer(r"\\begin\{([^}]+)\}", expr):
         env_name = match.group(1).strip()
-        required_package = _ENVIRONMENT_PACKAGE_HINTS.get(env_name.lower())
+        required_package = _ENVIRONMENT_PACKAGES.get(env_name.lower())
         if required_package and required_package.lower() not in imported_packages:
             return PreflightIssue(
                 category="LaTeX environment error",
@@ -1312,7 +1369,7 @@ def _format_environment_error(
     line_no: int | None,
     snippet: str | None = None,
 ) -> str:
-    required_package = _ENVIRONMENT_PACKAGE_HINTS.get(env_name.lower())
+    required_package = _ENVIRONMENT_PACKAGES.get(env_name.lower())
     if required_package:
         return _format_user_error(
             "LaTeX environment error",
