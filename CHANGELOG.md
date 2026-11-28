@@ -3,6 +3,42 @@
 All notable changes to this project are documented in this file.
 
 
+## [V2.7.0] [Render Size Presets, Unicode Math, Command Suggestions, Auto-Added Packages & Render Clipping Fixes] - 2026-11-27
+
+### Highlights
+
+- Added `Small` / `Normal` / `Large` / `Huge` render size presets (`150` / `225` / `300` / `450` DPI) via an optional `size` argument on `/latex` and `/latex-inline`; the chosen size is kept through Edit/Fix and metrics lookup.
+- Unicode math symbols (for example `∑`, `≤`, `α`, `m²`) are converted to LaTeX before rendering, and unsupported characters now produce a clear error instead of a raw TeX failure.
+- Undefined-command errors now suggest close matches ("did you mean `\frac`?"), and pgfplots implicit multiplication (`2.5x^2`) gets a targeted hint.
+- Known packages (for example for `circuitikz`, `cancel`, `bm`, `mathtools`) are added automatically instead of rejecting the input, with error line numbers still mapped back to the user's code.
+- Text containing inline math (`$...$`) now renders as wrapped text rather than being forced into display math.
+- Fixed left/right glyph clipping in rendered PNGs and `circuitikz` diagrams rendering as a full page.
+
+### Added
+
+- `src/unicode_math.py` for Unicode-to-LaTeX symbol conversion.
+- `src/command_suggestions.py` for close-match command lookup.
+- Size preset choices (`RENDER_SIZE_CHOICES`) and `_resolve_render_dpi()` in `src/bot.py`.
+- Auto-added package table and `_required_package_lines()` in `src/latex_module.py`.
+- `_is_text_with_inline_math()` detection and a `varwidth=12cm` template for mixed text and math.
+- `_trim_and_pad_png()` post-processing (Pillow) with DPI-scaled padding.
+- Real-compile regression tests (skipped when `pdflatex` is unavailable) for the features above.
+
+### Changed
+
+- `src/bot.py`: Bumped `__version__` to `2.7.0`, added the `size` option to `/latex` and `/latex-inline`, and updated `/help`.
+- `src/latex_module.py`: Raised `MAX_RENDER_DPI` from `300` to `450`; inline templates use `border=4pt`; `circuitikz` uses a plain `border=6pt` class option so it crops tightly.
+- `src/modified_packages/dvipng_renderer.py`: Removed `-T tight` so glyph edges are not clipped.
+- `README.md`: Documented the `size` option and render resolution.
+
+### Removed
+
+- Pre-flight rejection of known environments whose packages are missing (they are now auto-added).
+
+
+---
+
+
 ## [V2.6.0] [Edit Successful Renders, Standardized 300 DPI & 4000-Char Limit, AI Chat Removal] - 2026-10-25
 
 ### Highlights
