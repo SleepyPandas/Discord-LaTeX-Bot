@@ -767,6 +767,57 @@ class LatexModuleTestCase(unittest.TestCase):
         self.assertNotIn(r"\displaystyle", render_request.latex_code)
         self.assertEqual(render_request.latex_code.splitlines()[8], expr)
 
+    def test_build_inline_document_uses_varwidth_template_for_text(self):
+        expr = "Let $x = 1$.\n\nThen $x^2 = 1$."
+        latex_code, line_map = latex_module._build_inline_document_with_line_map(expr, is_text=True)
+        lines = latex_code.splitlines()
+
+        self.assertEqual(lines[0], r"\documentclass[border=1mm,varwidth=12cm]{standalone}")
+        self.assertEqual(lines[6], r"\color{customtext}")
+        self.assertEqual(lines[7], r"\begin{document}")
+        self.assertEqual(lines[8:11], expr.splitlines())
+        self.assertEqual(line_map, {9: 1, 10: 2, 11: 3})
+
+    def test_build_inline_document_keeps_math_template_by_default(self):
+        latex_code, line_map = latex_module._build_inline_document_with_line_map(r"$\displaystyle x$")
+        lines = latex_code.splitlines()
+
+        self.assertEqual(lines[0], r"\documentclass[border=1mm]{standalone}")
+        self.assertEqual(lines[6], r"\begin{document}")
+        self.assertEqual(lines[7], r"\color{customtext}")
+        self.assertEqual(line_map, {9: 1})
+
+    def test_build_inline_document_keeps_display_env_template_for_text(self):
+        expr = "We solve for $x$:\n\\begin{align*}\nx &= 2\n\\end{align*}"
+        latex_code, _line_map = latex_module._build_inline_document_with_line_map(expr, is_text=True)
+
+        self.assertEqual(latex_code, latex_module._build_inline_document(expr))
+        self.assertTrue(latex_code.startswith(r"\documentclass[varwidth,border=1mm]{standalone}"))
+
+    def test_prepare_render_request_uses_varwidth_template_for_mixed_text(self):
+        render_request = latex_module._prepare_render_request(r"$A_{\text{x}}$ = $250 \text{ J}$", 300)
+
+        self.assertIn(r"\documentclass[border=1mm,varwidth=12cm]{standalone}", render_request.latex_code)
+        self.assertTrue(render_request.transparent)
+
+    def test_prepare_render_request_keeps_pure_math_output_unchanged(self):
+        cases = {
+            r"\frac{1}{2}": r"$\displaystyle \frac{1}{2}$",
+            r"$x^2$": r"$x^2$",
+            r"Text before \[x\] and after": r"Text before $\displaystyle x$ and after",
+        }
+
+        for expr, expected_body in cases.items():
+            with self.subTest(expr=expr):
+                render_request = latex_module._prepare_render_request(expr, 300)
+                self.assertEqual(
+                    render_request.latex_code,
+                    latex_module._build_inline_document(expected_body),
+                )
+                self.assertTrue(
+                    render_request.latex_code.startswith(r"\documentclass[border=1mm]{standalone}")
+                )
+
     def test_is_text_with_inline_math_rejects_pure_math(self):
         cases = (
             r"\frac{1}{2}",

@@ -11,6 +11,7 @@ _UNKNOWN_COMPILE_ERROR = (
 
 MAX_LATEX_INPUT_CHARS = 4000
 MAX_RENDER_DPI = 300
+_TEXT_MAX_WIDTH = "12cm"
 
 _COMPILER_LOG_PREFIX = "Compilation failed with error logs:"
 _STRUCTURED_STANDALONE_ENV_RE = re.compile(
@@ -888,7 +889,10 @@ def _prepare_render_request(expr: str, dpi: int) -> RenderRequest:
             preflight_issue=preflight_issue,
         )
     inline_expr = remove_superfluous(expr)
-    latex_code, line_map = _build_inline_document_with_line_map(inline_expr)
+    latex_code, line_map = _build_inline_document_with_line_map(
+        inline_expr,
+        is_text=_is_text_with_inline_math(stripped),
+    )
     return RenderRequest(
         source_expr=stripped,
         latex_code=latex_code,
@@ -978,8 +982,19 @@ def _normalize_full_document(expr: str) -> str:
     return _normalize_full_document_with_line_map(expr)[0]
 
 
-def _build_inline_document_with_line_map(expr: str) -> tuple[str, dict[int, int]]:
-    opts = "[varwidth,border=1mm]" if _TOP_LEVEL_DISPLAY_MATH_ENV_RE.search(expr) else "[border=1mm]"
+def _build_inline_document_with_line_map(
+    expr: str,
+    is_text: bool = False,
+) -> tuple[str, dict[int, int]]:
+    has_display_env = bool(_TOP_LEVEL_DISPLAY_MATH_ENV_RE.search(expr))
+    if is_text and not has_display_env:
+        opts = f"[border=1mm,varwidth={_TEXT_MAX_WIDTH}]"
+        # A colour change inside the varwidth box stops it shrinking to the
+        # text's natural width, so set the colour before the document starts.
+        document_start = r"\color{customtext}" "\n" r"\begin{document}"
+    else:
+        opts = "[varwidth,border=1mm]" if has_display_env else "[border=1mm]"
+        document_start = r"\begin{document}" "\n" r"\color{customtext}"
     generated = (
         rf"\documentclass{opts}{{standalone}}" "\n"
         r"\usepackage{amsmath}" "\n"
@@ -987,8 +1002,7 @@ def _build_inline_document_with_line_map(expr: str) -> tuple[str, dict[int, int]
         r"\usepackage{amsfonts}" "\n"
         r"\usepackage{xcolor}" "\n"
         r"\definecolor{customtext}{HTML}{FFFFFF}" "\n"
-        r"\begin{document}" "\n"
-        r"\color{customtext}" "\n"
+        f"{document_start}\n"
         f"{expr}\n"
         r"\end{document}"
     )
