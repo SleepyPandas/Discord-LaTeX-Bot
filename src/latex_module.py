@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass, field
 
 from modified_packages import InlineDviPngRenderer, Latex2PNG
+from unicode_math import replace_unicode_math
 
 _logger = logging.getLogger(__name__)
 _UNKNOWN_COMPILE_ERROR = (
@@ -876,8 +877,10 @@ def _prepare_render_request(expr: str, dpi: int) -> RenderRequest:
         and (_is_full_document(stripped) or _needs_standalone_document_shell(stripped))
     ):
         preflight_issue = None
+    # Full documents own their preamble, so their Unicode handling is left to the user.
+    render_expr = expr if r"\documentclass" in stripped else replace_unicode_math(expr)
     if _is_full_document(stripped) or _needs_standalone_document_shell(stripped):
-        latex_code, line_map = _normalize_full_document_with_line_map(expr)
+        latex_code, line_map = _normalize_full_document_with_line_map(render_expr)
         return RenderRequest(
             source_expr=stripped,
             latex_code=latex_code,
@@ -887,7 +890,7 @@ def _prepare_render_request(expr: str, dpi: int) -> RenderRequest:
             generated_to_user_line=line_map,
             preflight_issue=preflight_issue,
         )
-    inline_expr = remove_superfluous(expr)
+    inline_expr = remove_superfluous(render_expr)
     latex_code, line_map = _build_inline_document_with_line_map(inline_expr)
     return RenderRequest(
         source_expr=stripped,
