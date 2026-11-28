@@ -120,6 +120,26 @@ class LatexModuleTestCase(unittest.TestCase):
         result = latex_module.find_latex_error(compiler_log, render_request=render_request)
         self.assertIn(r"`\Lamda` is undefined", result)
         self.assertNotIn(r"`\mu`", result)
+        self.assertIn(r"Did you mean `\Lambda`?", result)
+
+    def test_find_latex_error_suggests_close_command_for_typo(self):
+        render_request = latex_module._prepare_render_request(r"\frax{1}{2}", 300)
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "[main.log]\n"
+            "main.tex:9: Undefined control sequence.\n"
+            "l.9 $\\displaystyle \\frax\n"
+            "                        {1}{2}$\n"
+        )
+
+        result = latex_module.find_latex_error(compiler_log, render_request=render_request)
+
+        self.assertEqual(
+            result,
+            "LaTeX command error (line 1): `\\frax` is undefined. "
+            "Check the command name or add the required package. "
+            "Did you mean `\\frac`?",
+        )
 
     def test_find_latex_error_formats_plain_latex_error_messages(self):
         compiler_log = (
@@ -195,6 +215,77 @@ class LatexModuleTestCase(unittest.TestCase):
             result,
             "LaTeX syntax error (line 3): [mypkg] Here is a very long error message that will definitely exceed seventy nine characters and wrap onto the next line.",
         )
+
+    def test_find_latex_error_explains_pgfplots_implicit_multiplication(self):
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "/tmp/latex-bot/latex-314wn2q0/main.tex:21: Package PGF Math Error: "
+            "Unknown operator `x' or `x@' (in '2x').\n"
+            "\n"
+            "See the PGF Math package documentation for explanation.\n"
+            "Type  H <return>  for immediate help.\n"
+            " ...\n"
+            "\n"
+            "l.21 \\addplot [thick, blue] {2x};\n"
+        )
+
+        result = latex_module.find_latex_error(compiler_log)
+
+        self.assertEqual(
+            result,
+            "LaTeX syntax error (line 21): pgfplots needs explicit multiplication: "
+            "write `2*x` instead of `2x`.",
+        )
+
+    def test_find_latex_error_pgfplots_hint_keeps_user_snippet(self):
+        source = (
+            "\\begin{tikzpicture}\n"
+            "\\begin{axis}\n"
+            "\\addplot [thick, blue] {2x};\n"
+            "\\end{axis}\n"
+            "\\end{tikzpicture}"
+        )
+        render_request = latex_module._prepare_render_request(source, 300)
+        generated_line_no = next(
+            generated
+            for generated, user in render_request.generated_to_user_line.items()
+            if user == 3
+        )
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            f"main.tex:{generated_line_no}: Package PGF Math Error: "
+            "Unknown operator `x' or `x@' (in '2x').\n"
+        )
+
+        result = latex_module.find_latex_error(compiler_log, render_request=render_request)
+
+        self.assertIn("LaTeX syntax error (line 3): pgfplots needs explicit multiplication", result)
+        self.assertIn("> 3 | \\addplot [thick, blue] {2x};", result)
+        self.assertNotIn("PGF Math Error", result)
+
+    def test_pgf_unknown_operator_message_inserts_explicit_multiplication(self):
+        cases = (
+            ("2x", "2*x"),
+            ("2.5x^2 - 3x + 1", "2.5*x^2 - 3*x + 1"),
+            ("3(x+1)", "3*(x+1)"),
+            ("sin(x)cos(x)", "sin(x)*cos(x)"),
+            ("log10(x) + 4x", "log10(x) + 4*x"),
+        )
+        for expression, explicit in cases:
+            with self.subTest(expression=expression):
+                self.assertEqual(
+                    latex_module._format_pgf_unknown_operator_message(expression),
+                    f"pgfplots needs explicit multiplication: write `{explicit}` instead of `{expression}`.",
+                )
+
+    def test_pgf_unknown_operator_message_falls_back_without_obvious_fix(self):
+        for expression in ("x^2 y", "log10(x)", "1e5x"):
+            with self.subTest(expression=expression):
+                self.assertEqual(
+                    latex_module._format_pgf_unknown_operator_message(expression),
+                    f"pgfplots couldn't read `{expression}`. "
+                    "Write multiplication explicitly with `*`, for example `2*x` instead of `2x`.",
+                )
 
     def test_find_latex_error_handles_package_continuation_lines(self):
         compiler_log = (

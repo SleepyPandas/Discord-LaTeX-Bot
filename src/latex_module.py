@@ -2,6 +2,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from command_suggestions import suggest_command
 from modified_packages import InlineDviPngRenderer, Latex2PNG
 
 _logger = logging.getLogger(__name__)
@@ -30,6 +31,12 @@ _TRUNCATED_COMPLEX_DOC_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 _COMMAND_TOKEN_RE = re.compile(r"\\+[A-Za-z@]+")
+_PGF_UNKNOWN_OPERATOR_RE = re.compile(r"PGF Math Error:\s*Unknown operator\b.*?\(in '([^']*)'\)")
+# A number or ")" directly followed by a letter or "(", as in "2x" or "sin(x)cos(x)".
+# Digits inside names like "log10" and scientific notation like "1e5" are left alone.
+_IMPLICIT_MULTIPLICATION_RE = re.compile(
+    r"(?:(?<![A-Za-z_\d.])(?:\d+(?:\.\d+)?|\.\d+)(?![eE][-+]?\d)|\))(?=[A-Za-z(])"
+)
 _ENVIRONMENT_TOKEN_RE = re.compile(r"\\(begin|end)\{([^}]+)\}")
 _PACKAGE_IMPORT_RE = re.compile(
     r"\\(?:usepackage|RequirePackage)(?:\[[^\]]*\])?\{([^}]+)\}",
@@ -1308,6 +1315,16 @@ def _extract_best_command(
     return None
 
 
+def _format_pgf_unknown_operator_message(expression: str) -> str:
+    explicit = _IMPLICIT_MULTIPLICATION_RE.sub(lambda match: match.group(0) + "*", expression)
+    if explicit != expression:
+        return f"pgfplots needs explicit multiplication: write `{explicit}` instead of `{expression}`."
+    return (
+        f"pgfplots couldn't read `{expression}`. "
+        "Write multiplication explicitly with `*`, for example `2*x` instead of `2x`."
+    )
+
+
 def _format_environment_error(
     env_name: str,
     line_no: int | None,
@@ -1403,15 +1420,28 @@ def _classify_compile_error(
                 user_line_no = exact_user_line
                 snippet = _format_source_snippet(render_request.source_expr, user_line_no)
         if command:
+            message = f"`{command}` is undefined. Check the command name or add the required package."
+            suggestion = suggest_command(command)
+            if suggestion:
+                message += f" Did you mean `{suggestion}`?"
             return _format_user_error(
                 "LaTeX command error",
-                f"`{command}` is undefined. Check the command name or add the required package.",
+                message,
                 user_line_no,
                 snippet=snippet,
             )
         return _format_user_error(
             "LaTeX command error",
             "An undefined command was used. Check the command name or add the required package.",
+            user_line_no,
+            snippet=snippet,
+        )
+
+    pgf_operator_match = _PGF_UNKNOWN_OPERATOR_RE.search(log_text)
+    if pgf_operator_match:
+        return _format_user_error(
+            "LaTeX syntax error",
+            _format_pgf_unknown_operator_message(pgf_operator_match.group(1)),
             user_line_no,
             snippet=snippet,
         )

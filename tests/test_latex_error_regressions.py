@@ -22,6 +22,21 @@ def _toolchain_available() -> bool:
     return bool(shutil.which("pdflatex"))
 
 
+def _pgfplots_document(plot_expr: str) -> str:
+    return (
+        "\\documentclass{article}\n"
+        "\\usepackage{pgfplots}\n"
+        "\\pgfplotsset{compat=1.18}\n"
+        "\\begin{document}\n"
+        "\\begin{tikzpicture}\n"
+        "\\begin{axis}[xlabel=$x$, ylabel=$y$]\n"
+        f"\\addplot [thick, blue] {{{plot_expr}}};\n"
+        "\\end{axis}\n"
+        "\\end{tikzpicture}\n"
+        "\\end{document}"
+    )
+
+
 class LatexFriendlyRegressionTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -169,6 +184,46 @@ class LatexFriendlyRegressionTestCase(unittest.TestCase):
         self.assertIsInstance(result, str)
         self.assertIn(r"`\Lamda` is undefined", result)
         self.assertNotIn(r"`\mu`", result)
+        self.assertIn(r"Did you mean `\Lambda`?", result)
+
+    def test_undefined_command_typo_suggests_close_command(self):
+        self.assertFriendlyFailure(
+            r"\frax{1}{2}",
+            ("LaTeX command error (line 1):", r"`\frax` is undefined.", r"Did you mean `\frac`?"),
+        )
+
+    def test_unrecognisable_undefined_command_gets_no_suggestion(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "failure_no_suggestion")
+            result = latex_module.text_to_latex(r"\foo + 1", output_base)
+
+        self.assertIsInstance(result, str)
+        self.assertIn(r"`\foo` is undefined.", result)
+        self.assertNotIn("Did you mean", result)
+
+    def test_pgfplots_implicit_multiplication_gets_explicit_hint(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "failure_pgfplots_multiplication")
+            result = latex_module.text_to_latex(_pgfplots_document("2x"), output_base)
+
+        self.assertIsInstance(result, str)
+        self.assertIn(
+            "LaTeX syntax error (line 7): pgfplots needs explicit multiplication: "
+            "write `2*x` instead of `2x`.",
+            result,
+        )
+        self.assertIn("> 7 | \\addplot [thick, blue] {2x};", result)
+        self.assertNotIn("PGF Math Error", result)
+        for banned_phrase in _BANNED_ERROR_PHRASES:
+            self.assertNotIn(banned_phrase, result)
+
+    def test_pgfplots_explicit_multiplication_renders(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output_base = str(Path(temp_dir) / "success_pgfplots_multiplication")
+            result = latex_module.text_to_latex(_pgfplots_document("2*x"), output_base)
+
+        self.assertIs(result, True)
+
     def test_real_compiler_no_line_to_end_error_not_truncated(self):
         expr = "\\begin{document}\n\\\\\n\\end{document}"
         with tempfile.TemporaryDirectory() as temp_dir:
