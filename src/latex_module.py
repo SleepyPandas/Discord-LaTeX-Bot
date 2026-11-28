@@ -30,6 +30,10 @@ _TRUNCATED_COMPLEX_DOC_ERROR_RE = re.compile(
     r"file\s+ended\s+while\s+scanning\s+use\s+of\s+\\end\b",
     re.IGNORECASE,
 )
+_UNICODE_CHARACTER_NOT_SET_UP_RE = re.compile(
+    r"Unicode character .*?\(U\+([0-9A-Fa-f]{4,6})\)\s*not set up",
+    re.IGNORECASE,
+)
 _COMMAND_TOKEN_RE = re.compile(r"\\+[A-Za-z@]+")
 _ENVIRONMENT_TOKEN_RE = re.compile(r"\\(begin|end)\{([^}]+)\}")
 _PACKAGE_IMPORT_RE = re.compile(
@@ -1344,6 +1348,17 @@ def _classify_compile_error(
         render_request.source_expr if render_request else None,
         user_line_no,
     )
+
+    unicode_match = _UNICODE_CHARACTER_NOT_SET_UP_RE.search(log_text)
+    if unicode_match:
+        code_point = unicode_match.group(1).upper()
+        return _format_user_error(
+            "LaTeX syntax error",
+            f"`{chr(int(code_point, 16))}` (U+{code_point}) isn't supported by this renderer; "
+            "replace it with a LaTeX command (for example `\\pi` for `π`).",
+            user_line_no,
+            snippet=snippet,
+        )
 
     file_ended_match = re.search(
         r"file\s+ended\s+while\s+scanning\s+use\s+of\s+(\\[A-Za-z@]+)",

@@ -65,6 +65,34 @@ class LatexModuleTestCase(unittest.TestCase):
             "`\\usepackage{tikz-cd}` in the preamble.",
         )
 
+    def test_find_latex_error_explains_unmapped_unicode_character(self):
+        render_request = latex_module._prepare_render_request("☃ + 1", 300)
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "[main.log]\n"
+            "main.tex:9: LaTeX Error: Unicode character ☃ (U+2603)\n"
+            "               not set up for use with LaTeX.\n"
+        )
+
+        result = latex_module.find_latex_error(compiler_log, render_request=render_request)
+
+        self.assertEqual(
+            result,
+            "LaTeX syntax error (line 1): `☃` (U+2603) isn't supported by this renderer; "
+            "replace it with a LaTeX command (for example `\\pi` for `π`).",
+        )
+
+    def test_find_latex_error_names_unicode_character_from_code_point(self):
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "! LaTeX Error: Unicode character \ufffd\ufffd (U+200b)\n"
+            "               not set up for use with LaTeX."
+        )
+
+        result = latex_module.find_latex_error(compiler_log)
+
+        self.assertTrue(result.startswith("LaTeX syntax error: `\u200b` (U+200B) isn't supported"))
+
     def test_find_latex_error_rewrites_missing_brace_inserted_with_render_request_context(self):
         render_request = latex_module._prepare_render_request(r"\sqrt{2", 300)
         compiler_log = (
