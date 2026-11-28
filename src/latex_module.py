@@ -2,6 +2,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 
+from command_suggestions import suggest_command
 from modified_packages import InlineDviPngRenderer, Latex2PNG
 
 _logger = logging.getLogger(__name__)
@@ -1403,9 +1404,13 @@ def _classify_compile_error(
                 user_line_no = exact_user_line
                 snippet = _format_source_snippet(render_request.source_expr, user_line_no)
         if command:
+            message = f"`{command}` is undefined. Check the command name or add the required package."
+            suggestion = suggest_command(command)
+            if suggestion:
+                message += f" Did you mean `{suggestion}`?"
             return _format_user_error(
                 "LaTeX command error",
-                f"`{command}` is undefined. Check the command name or add the required package.",
+                message,
                 user_line_no,
                 snippet=snippet,
             )

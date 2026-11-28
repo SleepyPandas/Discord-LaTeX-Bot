@@ -120,6 +120,26 @@ class LatexModuleTestCase(unittest.TestCase):
         result = latex_module.find_latex_error(compiler_log, render_request=render_request)
         self.assertIn(r"`\Lamda` is undefined", result)
         self.assertNotIn(r"`\mu`", result)
+        self.assertIn(r"Did you mean `\Lambda`?", result)
+
+    def test_find_latex_error_suggests_close_command_for_typo(self):
+        render_request = latex_module._prepare_render_request(r"\frax{1}{2}", 300)
+        compiler_log = (
+            "Compilation failed with error logs:\n"
+            "[main.log]\n"
+            "main.tex:9: Undefined control sequence.\n"
+            "l.9 $\\displaystyle \\frax\n"
+            "                        {1}{2}$\n"
+        )
+
+        result = latex_module.find_latex_error(compiler_log, render_request=render_request)
+
+        self.assertEqual(
+            result,
+            "LaTeX command error (line 1): `\\frax` is undefined. "
+            "Check the command name or add the required package. "
+            "Did you mean `\\frac`?",
+        )
 
     def test_find_latex_error_formats_plain_latex_error_messages(self):
         compiler_log = (
